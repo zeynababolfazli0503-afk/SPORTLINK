@@ -1,0 +1,62 @@
+#!/bin/sh
+# SPORTLINK pre-commit hook
+# - Allows commits ONLY on branch 'develop'.
+# - Blocks staging of .env*, *.bak, and git artifact file.
+# - Runs safe frontend tests (no live DB, no migrations/seeds).
+# - Runs safe backend stdlib tests (no Django/PostgreSQL dependency).
+set -e
+
+# Verify required tools exist
+command -v node >/dev/null 2>&1 || { echo "❌ 'node' is required but not found in PATH."; exit 1; }
+command -v git >/dev/null 2>&1 || { echo "❌ 'git' is required but not found in PATH."; exit 1; }
+PYTHON="backend/.venv/Scripts/python.exe"
+if [ ! -x "$PYTHON" ]; then
+  echo "❌ '$PYTHON' is required but not found."
+  exit 1
+fi
+PYTEST_CMD="$PYTHON -m pytest"
+
+CURRENT_BRANCH=$(git rev-parse --abbrev-ref HEAD)
+
+if [ "$CURRENT_BRANCH" != "develop" ]; then
+  echo "❌ Commit blocked: allowed only on branch 'develop'. Current branch: $CURRENT_BRANCH"
+  exit 1
+fi
+
+# Block sensitive / backup / artifact files from being staged
+STAGED=$(git diff --cached --name-only)
+
+for f in $STAGED; do
+  case "$f" in
+    .env.example) ;;
+
+    .env|.env.*)
+      echo "❌ Commit blocked: .env or sensitive env file is staged."
+      exit 1
+      ;;
+  esac
+done
+
+if echo "$STAGED" | grep -Eq '\.bak$'; then
+  echo "❌ Commit blocked: backup file (*.bak) is staged."
+  exit 1
+fi
+
+if echo "$STAGED" | grep -Eq '^-files --others --exclude-standard$'; then
+  echo "❌ Commit blocked: git artifact file is staged."
+  exit 1
+fi
+
+# Run safe frontend tests (node:test, no live DB, no migration/seed)
+echo "▶ Running safe frontend tests..."
+node --import tsx --test tests/core.test.mjs
+node --import tsx --test tests/auth-phase2a.test.mjs
+node --import tsx --test tests/catalog-api.test.mjs
+node --import tsx --test tests/resolver.test.mjs
+node --import tsx --test tests/db-schema.test.mjs
+
+# Run safe backend tests (stdlib-only, no live DB, no Django dependency)
+echo "▶ Running safe backend tests..."
+$PYTEST_CMD backend/tests/test_catalog_detail_stdlib.py backend/tests/test_step1_1_stdlib.py backend/tests/test_step1_2_stdlib.py -q
+
+echo "✅ Pre-commit checks passed."

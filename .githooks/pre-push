@@ -1,0 +1,39 @@
+#!/bin/sh
+# SPORTLINK pre-push hook
+# - ONLY allows push to 'origin/develop'.
+# - Blocks push to 'main', any other branch, and any other remote.
+# - All input refs from Git are checked.
+set -e
+
+REMOTE_NAME="$1"
+
+while read local_ref local_sha remote_ref remote_sha; do
+  if [ "$REMOTE_NAME" != "origin" ]; then
+    echo "❌ Push blocked: pushes are only allowed to remote 'origin'. Remote: $REMOTE_NAME"
+    exit 1
+  fi
+
+  case "$remote_ref" in
+    refs/heads/develop)
+      # Only develop is allowed
+      ;;
+    refs/heads/main)
+      echo "❌ Push blocked: pushing to 'main' is forbidden."
+      exit 1
+      ;;
+    refs/heads/*)
+      echo "❌ Push blocked: pushing to branch '$remote_ref' is forbidden. Only 'develop' is allowed."
+      exit 1
+      ;;
+    refs/tags/*)
+      echo "❌ Push blocked: pushing tags is forbidden."
+      exit 1
+      ;;
+    *)
+      echo "❌ Push blocked: unknown ref '$remote_ref' is forbidden."
+      exit 1
+      ;;
+  esac
+done
+
+echo "✅ Pre-push checks passed."
