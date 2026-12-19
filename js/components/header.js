@@ -44,8 +44,9 @@ export function renderHeader(activeKey = '') {
     `;
   } else {
     const initials = `${(user.firstName || 'ک')[0]}`;
-    const avatarInner = user.avatar
-      ? `<img src="${escapeHtml(user.avatar)}" alt="${escapeHtml(user.firstName)}" />`
+    const avatarUrl = user.avatar_url || user.avatar;
+    const avatarInner = avatarUrl
+      ? `<img src="${escapeHtml(avatarUrl)}" alt="${escapeHtml(user.firstName)}" />`
       : escapeHtml(initials);
 
     const roleLabel =
@@ -214,13 +215,17 @@ export function renderHeader(activeKey = '') {
       danger: true,
       closeOnEscape: true,
     });
-    if (confirmed) {
-      logoutUser();
-      showToast({ type: 'info', message: 'با موفقیت از حساب کاربری خارج شدید.' });
-      window.setTimeout(() => {
-        window.location.href = '/index.html';
-      }, 350);
+    if (!confirmed) return;
+
+    const result = await logoutUser();
+    if (!result.ok) {
+      showToast({ type: 'error', message: result.message || 'خروج ممکن نشد. لطفاً دوباره تلاش کنید.' });
+      return;
     }
+    showToast({ type: 'info', message: 'با موفقیت از حساب کاربری خارج شدید.' });
+    window.setTimeout(() => {
+      window.location.href = '/index.html';
+    }, 350);
   };
 
   document.getElementById('header-logout-btn')?.addEventListener('click', handleLogoutClick);

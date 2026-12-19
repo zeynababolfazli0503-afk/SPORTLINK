@@ -4,10 +4,10 @@
  */
 
 import { getPublishedClubs } from '../storage.js';
+import { resolveClubDirectory, resolveClubIds } from '../api/resolver.js';
 import { getCurrentUser } from '../auth.js';
 import {
   getCompareIds,
-  getComparedClubs,
   removeCompareClub,
   clearCompare,
   buildComparisonRows,
@@ -16,7 +16,6 @@ import { KEYS, writeJSON } from '../storage.js';
 import { escapeHtml, showToast } from '../components/ui.js';
 
 export function initComparePage() {
-  const published = getPublishedClubs();
   const user = getCurrentUser();
   const guestNotice = document.getElementById('compare-guest-notice');
   const selectorsWrap = document.getElementById('compare-selectors');
@@ -26,24 +25,49 @@ export function initComparePage() {
     guestNotice.hidden = Boolean(user);
   }
 
-  const render = () => {
+  let renderToken = 0;
+
+  const render = async () => {
+    const token = ++renderToken;
+    const localClubs = getPublishedClubs();
+    const [selectedResult, directoryResult] = await Promise.all([
+      resolveClubIds(getCompareIds(), { localClubs }),
+      resolveClubDirectory({ localClubs }),
+    ]);
+    if (token !== renderToken) return;
+
     const ids = getCompareIds();
-    const selected = getComparedClubs();
+    const selected = selectedResult.clubs;
+    const unresolved = selectedResult.unresolved;
+    const directoryClubs = directoryResult.clubs;
+    const directoryUnavailable = !directoryResult.apiAvailable && Boolean(directoryResult.error);
+    const selectedWarning =
+      unresolved.length > 0
+        ? `<div class="form-alert is-warning" style="margin-bottom:1rem;">${unresolved.length} باشگاه انتخاب‌شده در دسترس نیست و نمایش داده نشد.</div>`
+        : '';
+    const directoryWarning = directoryUnavailable
+      ? `<div class="form-alert is-warning" style="margin-bottom:1rem;">اتصال به API ممکن نشد؛ از باشگاه‌های محلی استفاده می‌شود.</div>`
+      : '';
+
     const clubA = selected[0] || null;
     const clubB = selected[1] || null;
 
     if (selectorsWrap) {
       selectorsWrap.innerHTML = `
         <div class="card">
+          ${directoryWarning}
           <div class="form-row-2" style="align-items:end;">
             <div class="form-group">
               <label class="form-label" for="compare-select-a">باشگاه اول</label>
               <select id="compare-select-a" class="form-select">
                 <option value="">انتخاب باشگاه...</option>
-                ${published
+                ${directoryClubs
                   .map(
-                    (c) =>
-                      `<option value="${escapeHtml(c.id)}" ${ids[0] === c.id ? 'selected' : ''} ${ids[1] === c.id ? 'disabled' : ''}>${escapeHtml(c.name)} (${escapeHtml(c.neighborhood)})</option>`
+                    (c) => {
+                      const selectedA = ids[0] === c.id || (c.apiId && ids[0] === c.apiId);
+                      const selectedB = ids[1] === c.id || (c.apiId && ids[1] === c.apiId);
+                      return `<option value="${escapeHtml(c.id)}" ${selectedA ? 'selected' : ''} ${selectedB ? 'disabled' : ''}>${escapeHtml(c.name)} (${escapeHtml(c.neighborhood)})</option>`;
+                    }
                   )
                   .join('')}
               </select>
@@ -52,10 +76,13 @@ export function initComparePage() {
               <label class="form-label" for="compare-select-b">باشگاه دوم</label>
               <select id="compare-select-b" class="form-select">
                 <option value="">انتخاب باشگاه...</option>
-                ${published
+                ${directoryClubs
                   .map(
-                    (c) =>
-                      `<option value="${escapeHtml(c.id)}" ${ids[1] === c.id ? 'selected' : ''} ${ids[0] === c.id ? 'disabled' : ''}>${escapeHtml(c.name)} (${escapeHtml(c.neighborhood)})</option>`
+                    (c) => {
+                      const selectedA = ids[0] === c.id || (c.apiId && ids[0] === c.apiId);
+                      const selectedB = ids[1] === c.id || (c.apiId && ids[1] === c.apiId);
+                      return `<option value="${escapeHtml(c.id)}" ${selectedB ? 'selected' : ''} ${selectedA ? 'disabled' : ''}>${escapeHtml(c.name)} (${escapeHtml(c.neighborhood)})</option>`;
+                    }
                   )
                   .join('')}
               </select>
@@ -95,11 +122,19 @@ export function initComparePage() {
 
     if (!clubA && !clubB) {
       contentWrap.innerHTML = `
-        <div class="state-box">
-          <h3>هنوز باشگاهی برای مقایسه انتخاب نشده است</h3>
-          <p>حداکثر دو باشگاه از شهر مشهد را از فهرست بالا یا از دایرکتوری باشگاه‌ها انتخاب کنید تا مشخصات آن‌ها را کنار هم ببینید.</p>
-          <a href="/pages/clubs.html" class="btn btn-primary">انتخاب از دایرکتوری باشگاه‌ها</a>
-        </div>
+        ${selectedWarning}
+        ${
+          unresolved.length > 0
+            ? `<div class="state-box">
+                <h3>باشگاه‌های انتخاب‌شده در دسترس نیستند</h3>
+                <p>به‌روزرسانی اتصال یا حذف باشگاه‌های ناموجود از فهرست مقایسه تلاش کنید.</p>
+              </div>`
+            : `<div class="state-box">
+                <h3>هنوز باشگاهی برای مقایسه انتخاب نشده است</h3>
+                <p>حداکثر دو باشگاه از شهر مشهد را از فهرست بالا یا از دایرکتوری باشگاه‌ها انتخاب کنید تا مشخصات آن‌ها را کنار هم ببینید.</p>
+                <a href="/pages/clubs.html" class="btn btn-primary">انتخاب از دایرکتوری باشگاه‌ها</a>
+              </div>`
+        }
       `;
       return;
     }
@@ -175,7 +210,7 @@ export function initComparePage() {
       </div>
     `;
 
-    contentWrap.innerHTML = desktopTableHtml + mobileCardsHtml;
+    contentWrap.innerHTML = `${selectedWarning}${desktopTableHtml}${mobileCardsHtml}`;
 
     contentWrap.querySelectorAll('.js-remove-cmp').forEach((btn) => {
       btn.addEventListener('click', () => {
@@ -185,5 +220,5 @@ export function initComparePage() {
     });
   };
 
-  render();
+  void render();
 }

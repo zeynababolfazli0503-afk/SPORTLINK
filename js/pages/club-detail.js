@@ -3,6 +3,11 @@
  * Gallery slider (prev/next, index, lightbox modal, touch swipe),
  * open/closed status in Asia/Tehran, hours, Toman prices or "استعلام قیمت",
  * Mashhad address & external routing (no fake map), phone click metric, report link.
+ *
+ * Read path: LocalStorage by default; when VITE_USE_API_CLUBS=true the public
+ * detail endpoint is the source of truth. Transport/5xx failures fall back to
+ * LocalStorage with a visible warning. A 404 is authoritative and does not
+ * fall back, so unpublished/deleted clubs are not shown from stale local data.
  */
 
 import { getSportById, getFacilityById, getClubOpenStatus, formatNumberFa } from '../data.js';
@@ -11,6 +16,9 @@ import { getQueryParam } from '../router.js';
 import { isClubFavorite, toggleClubFavorite } from '../favorites.js';
 import { isInCompare, toggleCompareClub } from '../comparison.js';
 import { escapeHtml, openModal, showToast } from '../components/ui.js';
+import { fetchApiClub } from '../api/catalog.js';
+
+const API_MODE = import.meta.env.VITE_USE_API_CLUBS === 'true';
 
 const DAY_LABELS = [
   ['sat', 'شنبه'],
@@ -18,40 +26,68 @@ const DAY_LABELS = [
   ['mon', 'دوشنبه'],
   ['tue', 'سه‌شنبه'],
   ['wed', 'چهارشنبه'],
-  ['thu', 'پنج‌شنبه'],
+  ['thu', 'پنجشنبه'],
   ['fri', 'جمعه'],
 ];
 
-export function initClubDetailPage() {
-  const clubId = getQueryParam('id', '');
-  const root = document.getElementById('club-detail-root');
-  if (!root) return;
-
-  const allClubs = getClubs();
-  const club = allClubs.find((c) => c.id === clubId && c.status === 'published');
-
-  if (!club) {
-    root.innerHTML = `
-      <div class="container section">
-        <div class="state-box">
-          <h1>مجموعه ورزشی موردنظر یافت نشد</h1>
-          <p>ممکن است این مجموعه هنوز منتشر نشده باشد یا شناسه آن تغییر کرده باشد.</p>
-          <a href="/pages/clubs.html" class="btn btn-primary">بازگشت به دایرکتوری باشگاه‌ها</a>
-        </div>
+function renderNotFound(root) {
+  root.innerHTML = `
+    <div class="container section">
+      <div class="state-box">
+        <h1>مجموعه ورزشی موردنظر یافت نشد</h1>
+        <p>ممکن است این مجموعه هنوز منتشر نشده باشد یا شناسه آن تغییر کرده باشد.</p>
+        <a href="/pages/clubs.html" class="btn btn-primary">بازگشت به دایرکتوری باشگاه‌ها</a>
       </div>
-    `;
-    return;
-  }
+    </div>
+  `;
+}
 
-  // Increment view count (aggregated metric only)
-  const updatedClubs = allClubs.map((c) =>
-    c.id === club.id ? { ...c, viewsCount: (c.viewsCount || 0) + 1 } : c
-  );
-  saveClubs(updatedClubs);
+function renderLoading(root) {
+  root.innerHTML = `
+    <div class="container section">
+      <div class="state-box">
+        <h1>در حال بارگذاری باشگاه...</h1>
+        <p>لطفاً لحظه‌ای صبر کنید.</p>
+      </div>
+    </div>
+  `;
+}
+
+function renderError(root, message, onRetry = null) {
+  root.innerHTML = `
+    <div class="container section">
+      <div class="state-box">
+        <h1>خطا در بارگذاری باشگاه</h1>
+        <p>${escapeHtml(message)}</p>
+        ${
+          onRetry
+            ? '<button type="button" class="btn btn-primary" id="detail-retry-btn">تحقیق دوباره</button>'
+            : ''
+        }
+        <a href="/pages/clubs.html" class="btn btn-ghost">بازگشت به دایرکتوری باشگاه‌ها</a>
+      </div>
+    </div>
+  `;
+  document.getElementById('detail-retry-btn')?.addEventListener('click', onRetry);
+}
+
+function renderClub(root, club, { analytics = 'local', warning = '', onRetry = null } = {}) {
+  // Increment view count (aggregated metric only) for LocalStorage-backed clubs.
+  // In API mode analytics are intentionally not written locally until a server
+  // endpoint exists, so the catalog data is not mutated from the browser.
+  if (analytics === 'local') {
+    const allClubs = getClubs();
+    const updatedClubs = allClubs.map((c) =>
+      c.id === club.id ? { ...c, viewsCount: (c.viewsCount || 0) + 1 } : c
+    );
+    saveClubs(updatedClubs);
+  }
 
   document.title = `${club.name} | SPORTLINK`;
 
   const images = club.images && club.images.length > 0 ? club.images : [];
+  const imageAlt = (index) =>
+    club.imageAlts?.[index] || `${club.name} - تصویر ${formatNumberFa(index + 1)}`;
   let currentSlide = 0;
 
   const status = getClubOpenStatus(club.hours);
@@ -90,6 +126,22 @@ export function initClubDetailPage() {
   const routingUrl = `https://www.google.com/maps/search/?api=1&query=${mapQuery}`;
 
   root.innerHTML = `
+    ${
+      warning
+        ? `<div class="container">
+            <div class="state-box" role="alert">
+              <h2 style="font-size:1.05rem;margin-bottom:0.5rem;">اطلاعات از نسخه محلی نمایش داده می‌شود</h2>
+              <p style="margin-bottom:0.75rem;">${escapeHtml(warning)}</p>
+              ${
+                onRetry
+                  ? '<button type="button" class="btn btn-primary btn-sm" id="detail-api-retry-btn">تحقیق دوباره</button>'
+                  : ''
+              }
+            </div>
+          </div>`
+        : ''
+    }
+
     <div class="page-intro">
       <div class="container">
         <nav class="breadcrumbs" aria-label="مسیر صفحه">
@@ -137,7 +189,7 @@ export function initClubDetailPage() {
             <div class="gallery-slider" id="club-gallery-slider">
               ${
                 images.length > 0
-                  ? `<img id="gallery-main-img" src="${escapeHtml(images[0])}" alt="${escapeHtml(club.name)} - تصویر ۱" referrerpolicy="no-referrer" />`
+                  ? `<img id="gallery-main-img" src="${escapeHtml(images[0])}" alt="${escapeHtml(imageAlt(0))}" referrerpolicy="no-referrer" />`
                   : `<div class="img-fallback"><span>تصویری برای این مجموعه ثبت نشده است.</span></div>`
               }
               ${
@@ -288,6 +340,10 @@ export function initClubDetailPage() {
     </div>
   `;
 
+  if (onRetry) {
+    document.getElementById('detail-api-retry-btn')?.addEventListener('click', onRetry);
+  }
+
   // Gallery Slider Interactions + Swipe + Lightbox
   const mainImg = document.getElementById('gallery-main-img');
   const counterEl = document.getElementById('gallery-counter');
@@ -297,7 +353,7 @@ export function initClubDetailPage() {
     if (images.length === 0 || !mainImg) return;
     currentSlide = (nextIdx + images.length) % images.length;
     mainImg.src = images[currentSlide];
-    mainImg.alt = `${club.name} - تصویر ${formatNumberFa(currentSlide + 1)}`;
+    mainImg.alt = imageAlt(currentSlide);
     if (counterEl) {
       counterEl.textContent = `${formatNumberFa(currentSlide + 1)} از ${formatNumberFa(images.length)}`;
     }
@@ -311,7 +367,7 @@ export function initClubDetailPage() {
     openModal({
       title: `${club.name} — تصویر ${formatNumberFa(currentSlide + 1)}`,
       size: 'lg',
-      bodyHtml: `<img src="${escapeHtml(images[currentSlide])}" alt="${escapeHtml(club.name)}" style="width:100%;max-height:70vh;object-fit:contain;border-radius:8px;" />`,
+      bodyHtml: `<img src="${escapeHtml(images[currentSlide])}" alt="${escapeHtml(imageAlt(currentSlide))}" style="width:100%;max-height:70vh;object-fit:contain;border-radius:8px;" />`,
     });
   });
 
@@ -329,12 +385,15 @@ export function initClubDetailPage() {
     }, { passive: true });
   }
 
-  // Phone click counter (MVP analytics: page views + phone clicks)
+  // Phone click counter (MVP analytics: page views + phone clicks).
+  // LocalStorage writes are skipped in API mode until a server endpoint exists.
   document.getElementById('club-phone-reveal-btn')?.addEventListener('click', () => {
-    const latest = getClubs().map((c) =>
-      c.id === club.id ? { ...c, phoneClicks: (c.phoneClicks || 0) + 1 } : c
-    );
-    saveClubs(latest);
+    if (analytics === 'local') {
+      const latest = getClubs().map((c) =>
+        c.id === club.id ? { ...c, phoneClicks: (c.phoneClicks || 0) + 1 } : c
+      );
+      saveClubs(latest);
+    }
     showToast({ type: 'info', message: `شماره تماس آزمایشی: ${club.phone}` });
   });
 
@@ -371,4 +430,49 @@ export function initClubDetailPage() {
     cmpBtn.textContent = added ? 'انتخاب‌شده برای مقایسه' : 'افزودن به مقایسه';
     showToast({ type: 'info', message: res.message });
   });
+}
+
+export async function initClubDetailPage() {
+  const clubId = getQueryParam('id', '');
+  const root = document.getElementById('club-detail-root');
+  if (!root) return;
+
+  if (!API_MODE) {
+    const club = getClubs().find((c) => c.id === clubId && c.status === 'published');
+    if (!club) {
+      renderNotFound(root);
+      return;
+    }
+    renderClub(root, club, { analytics: 'local' });
+    return;
+  }
+
+  if (!clubId) {
+    renderNotFound(root);
+    return;
+  }
+
+  renderLoading(root);
+
+  try {
+    const club = await fetchApiClub(clubId, { retries: 1, retryDelayMs: 150 });
+    renderClub(root, club, { analytics: 'api' });
+  } catch (error) {
+    if (error?.status === 404) {
+      renderNotFound(root);
+      return;
+    }
+
+    const localClub = getClubs().find((c) => c.id === clubId && c.status === 'published');
+    if (localClub) {
+      renderClub(root, localClub, {
+        analytics: 'local',
+        warning: 'اتصال به API ممکن نیست و از اطلاعات ذخیره‌شده محلی استفاده می‌شود.',
+        onRetry: () => window.location.reload(),
+      });
+      return;
+    }
+
+    renderError(root, 'دانستن اطلاعات باشگاه ممکن نشد.', () => window.location.reload());
+  }
 }

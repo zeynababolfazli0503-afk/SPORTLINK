@@ -48,7 +48,7 @@ export function initLoginPage() {
 
   let submitting = false;
 
-  form?.addEventListener('submit', (e) => {
+  form?.addEventListener('submit', async (e) => {
     e.preventDefault();
     if (submitting) return;
 
@@ -79,8 +79,8 @@ export function initLoginPage() {
     submitting = true;
     setButtonLoading(submitBtn, true, 'در حال بررسی...');
 
-    window.setTimeout(() => {
-      const res = loginWithCredentials(idVal, pwdVal);
+    try {
+      const res = await loginWithCredentials(idVal, pwdVal);
       submitting = false;
       setButtonLoading(submitBtn, false);
 
@@ -97,7 +97,15 @@ export function initLoginPage() {
       window.setTimeout(() => {
         window.location.href = getSafeRedirectUrl();
       }, 300);
-    }, 350);
+    } catch {
+      submitting = false;
+      setButtonLoading(submitBtn, false);
+      if (formAlert) {
+        formAlert.className = 'form-alert is-error';
+        formAlert.textContent = 'خطای شبکه در ارتباط با سرور.';
+        formAlert.hidden = false;
+      }
+    }
   });
 
   // Forgot password modal (does not reveal whether email/mobile exists)

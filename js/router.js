@@ -2,6 +2,8 @@
  * SPORTLINK — Router, Query Helpers & Unsaved Changes Guard
  */
 
+import { getCurrentUser } from './auth.js';
+
 export function getQueryParams() {
   return new URLSearchParams(window.location.search);
 }
@@ -28,7 +30,8 @@ export function navigateTo(path) {
   window.location.href = path;
 }
 
-export function requireAuthOrRedirect() {
+export function requireAuthOrRedirect(user = getCurrentUser()) {
+  if (user) return;
   const current = window.location.pathname + window.location.search;
   window.location.href = `/pages/login.html?redirect=${encodeURIComponent(current)}`;
 }

@@ -1,9 +1,8 @@
 /**
  * SPORTLINK — Registration Page Controller
- * - Fields: firstName, lastName, email, mobile, password
- * - Live password strength meter (min 8 chars, no forced symbol/case rule, blocks common passwords)
- * - Terms & privacy checkbox with visible link
- * - Simulated mobile OTP verification step (email verification not required in MVP)
+ * - Real flow: request OTP -> verify OTP -> register -> authenticated session
+ * - Development-only LocalStorage fallback when the catalog API mode is disabled
+ * - Never logs or persists passwords or OTP codes
  */
 
 import {
@@ -13,8 +12,32 @@ import {
   evaluatePasswordStrength,
   validateOtpCode,
 } from '../validation.js';
-import { getCurrentUser } from '../auth.js';
+import {
+  getCurrentUser,
+  registerDemoUser,
+  registerWithOtp,
+  requestRegistrationOtp,
+  verifyRegistrationOtp,
+} from '../auth.js';
 import { showToast, setButtonLoading } from '../components/ui.js';
+
+const DEMO_OTP = '482910';
+const API_CLUBS_ENABLED = import.meta.env?.VITE_USE_API_CLUBS === 'true';
+const DEMO_REGISTRATION_ENABLED = Boolean(import.meta.env?.DEV) && !API_CLUBS_ENABLED;
+
+function setAlert(el, type, message) {
+  if (!el) return;
+  el.className = `form-alert ${type || 'is-error'}`.trim();
+  el.textContent = message;
+  el.hidden = false;
+}
+
+function clearAlert(el) {
+  if (!el) return;
+  el.hidden = true;
+  el.textContent = '';
+  el.className = 'form-alert';
+}
 
 export function initRegisterPage() {
   if (getCurrentUser()) {
@@ -25,6 +48,9 @@ export function initRegisterPage() {
   const step1Form = document.getElementById('register-form');
   const step2Form = document.getElementById('otp-verify-form');
   const formAlert = document.getElementById('register-form-alert');
+  const registerDemoNote = document.getElementById('register-demo-note');
+  const otpDemoNote = document.getElementById('otp-demo-note');
+  const otpAlert = document.getElementById('otp-alert');
 
   const firstNameEl = document.getElementById('reg-first-name');
   const lastNameEl = document.getElementById('reg-last-name');
@@ -35,16 +61,31 @@ export function initRegisterPage() {
   const togglePwdBtn = document.getElementById('reg-toggle-pwd');
   const submitBtn = document.getElementById('reg-submit-btn');
 
+  const otpInput = document.getElementById('otp-code-input');
+  const otpError = document.getElementById('otp-code-error');
+  const otpSubmitBtn = document.getElementById('otp-submit-btn');
+  const otpBackBtn = document.getElementById('otp-back-btn');
+  const otpResendBtn = document.getElementById('otp-resend-btn');
+  const otpTargetMobile = document.getElementById('otp-target-mobile');
+
   const strengthText = document.getElementById('pwd-strength-label');
   const strengthSegs = document.querySelectorAll('#pwd-strength-bars .strength-seg');
 
   let pendingUserData = null;
-  const DEMO_OTP = '482910';
+  let verificationToken = null;
+  let submitting = false;
+  let resendSeconds = 0;
+  let resendTimer = null;
+
+  if (DEMO_REGISTRATION_ENABLED && registerDemoNote) {
+    registerDemoNote.hidden = false;
+  }
 
   togglePwdBtn?.addEventListener('click', () => {
     if (!passwordEl) return;
     const isHidden = passwordEl.type === 'password';
     passwordEl.type = isHidden ? 'text' : 'password';
+    togglePwdBtn.setAttribute('aria-label', isHidden ? 'مخفی کردن رمز عبور' : 'نمایش رمز عبور');
     togglePwdBtn.textContent = isHidden ? 'مخفی' : 'نمایش';
   });
 
@@ -73,12 +114,173 @@ export function initRegisterPage() {
     if (err) err.textContent = msg;
   }
 
-  let submitting = false;
+  function stopResendTimer() {
+    if (resendTimer) {
+      clearInterval(resendTimer);
+      resendTimer = null;
+    }
+  }
 
-  step1Form?.addEventListener('submit', (e) => {
+  function updateResendButton() {
+    if (!otpResendBtn) return;
+    if (resendSeconds > 0) {
+      otpResendBtn.disabled = true;
+      otpResendBtn.textContent = `در حال انتظار (${resendSeconds} ثانیه)`;
+    } else {
+      otpResendBtn.disabled = false;
+      otpResendBtn.textContent = 'ارسال مجدد کد';
+    }
+  }
+
+  function startResendCountdown(seconds) {
+    stopResendTimer();
+    resendSeconds = Math.max(0, Number(seconds) || 0);
+    updateResendButton();
+    if (resendSeconds <= 0) return;
+
+    resendTimer = setInterval(() => {
+      resendSeconds = Math.max(0, resendSeconds - 1);
+      updateResendButton();
+      if (resendSeconds === 0) stopResendTimer();
+    }, 1000);
+  }
+
+  function showStep1() {
+    if (step2Form) step2Form.hidden = true;
+    if (step1Form) step1Form.hidden = false;
+    if (otpError) otpError.textContent = '';
+    clearAlert(otpAlert);
+  }
+
+  function showStep2() {
+    if (step1Form) step1Form.hidden = true;
+    if (!step2Form) return;
+    step2Form.hidden = false;
+    if (otpDemoNote) otpDemoNote.hidden = !DEMO_REGISTRATION_ENABLED;
+    if (registerDemoNote) registerDemoNote.hidden = !DEMO_REGISTRATION_ENABLED;
+    if (otpTargetMobile) otpTargetMobile.textContent = pendingUserData?.mobile || '';
+    if (otpInput) otpInput.value = '';
+    if (otpError) otpError.textContent = '';
+    clearAlert(otpAlert);
+    otpInput?.focus();
+  }
+
+  function populateStep1() {
+    if (!pendingUserData) return;
+    if (firstNameEl) firstNameEl.value = pendingUserData.firstName;
+    if (lastNameEl) lastNameEl.value = pendingUserData.lastName;
+    if (emailEl) emailEl.value = pendingUserData.email;
+    if (mobileEl) mobileEl.value = pendingUserData.mobile;
+  }
+
+  async function requestOtp() {
+    if (!pendingUserData || submitting) return;
+    submitting = true;
+    setButtonLoading(submitBtn, true, 'در حال ارسال کد...');
+
+    try {
+      const res = await requestRegistrationOtp(pendingUserData.mobile);
+      if (!res.ok) {
+        setAlert(formAlert, 'is-error', res.message);
+        return;
+      }
+
+      clearAlert(formAlert);
+      verificationToken = null;
+      startResendCountdown(res.data?.resend_after_seconds ?? 60);
+      showStep2();
+      showToast({ type: 'success', message: 'کد تأیید به شماره موبایل شما ارسال شد.' });
+    } catch {
+      setAlert(formAlert, 'is-error', 'خطای شبکه در ارتباط با سرور.');
+    } finally {
+      submitting = false;
+      setButtonLoading(submitBtn, false);
+    }
+  }
+
+  async function submitOtp() {
+    if (!pendingUserData || submitting) return;
+
+    const check = validateOtpCode(otpInput?.value || '');
+    if (!check.valid) {
+      if (otpError) otpError.textContent = check.message;
+      otpInput?.classList.add('is-invalid');
+      return;
+    }
+
+    if (otpError) otpError.textContent = '';
+    otpInput?.classList.remove('is-invalid');
+    clearAlert(otpAlert);
+
+    if (DEMO_REGISTRATION_ENABLED) {
+      if (otpInput.value.trim() !== DEMO_OTP) {
+        if (otpError) otpError.textContent = 'کد آزمایشی نادرست است.';
+        otpInput?.classList.add('is-invalid');
+        return;
+      }
+
+      const result = registerDemoUser({
+        firstName: pendingUserData.firstName,
+        lastName: pendingUserData.lastName,
+        email: pendingUserData.email,
+        mobile: pendingUserData.mobile,
+      });
+      if (!result.ok) {
+        setAlert(otpAlert, 'is-error', result.message);
+        return;
+      }
+
+      window.location.href = '/pages/profile.html';
+      return;
+    }
+
+    submitting = true;
+    setButtonLoading(otpSubmitBtn, true, 'در حال تأیید...');
+
+    try {
+      const verified = await verifyRegistrationOtp(pendingUserData.mobile, check.normalized);
+      if (!verified.ok) {
+        setAlert(otpAlert, 'is-error', verified.message);
+        return;
+      }
+
+      const registered = await registerWithOtp({
+        firstName: pendingUserData.firstName,
+        lastName: pendingUserData.lastName,
+        email: pendingUserData.email,
+        mobile: pendingUserData.mobile,
+        password: pendingUserData.password,
+        verificationToken: verified.data.verification_token,
+      });
+
+      if (!registered.ok) {
+        setAlert(otpAlert, 'is-error', registered.message);
+        if (
+          registered.code === 'mobile_already_exists' ||
+          registered.code === 'email_already_exists'
+        ) {
+          verificationToken = null;
+          startResendCountdown(60);
+        }
+        return;
+      }
+
+      stopResendTimer();
+      pendingUserData = null;
+      verificationToken = null;
+      window.location.href = '/pages/profile.html';
+    } catch {
+      setAlert(otpAlert, 'is-error', 'خطای شبکه در ارتباط با سرور.');
+    } finally {
+      submitting = false;
+      setButtonLoading(otpSubmitBtn, false);
+    }
+  }
+
+  step1Form?.addEventListener('submit', async (e) => {
     e.preventDefault();
     if (submitting) return;
-    if (formAlert) formAlert.hidden = true;
+    clearAlert(formAlert);
 
     clearFieldError(firstNameEl, 'reg-first-name-error');
     clearFieldError(lastNameEl, 'reg-last-name-error');
@@ -90,7 +292,7 @@ export function initRegisterPage() {
 
     const fn = validateRequiredText(firstNameEl?.value, 'نام', 2, 50);
     const ln = validateRequiredText(lastNameEl?.value, 'نام خانوادگی', 2, 50);
-    const em = validateEmail(emailEl?.value, true);
+    const em = validateEmail(emailEl?.value, false);
     const mob = validateIranianMobile(mobileEl?.value);
     const pw = evaluatePasswordStrength(passwordEl?.value);
 
@@ -107,79 +309,58 @@ export function initRegisterPage() {
 
     if (hasError) return;
 
-    submitting = true;
-    setButtonLoading(submitBtn, true, 'در حال بررسی نمایشی...');
+    pendingUserData = {
+      firstName: fn.value,
+      lastName: ln.value,
+      email: em.normalized,
+      mobile: mob.normalized,
+      password: passwordEl.value,
+    };
 
-    window.setTimeout(() => {
-      submitting = false;
-      setButtonLoading(submitBtn, false);
-      pendingUserData = {
-        firstName: fn.value,
-        lastName: ln.value,
-        email: em.normalized,
-        mobile: mob.normalized,
-      };
-      if (passwordEl) passwordEl.value = '';
+    if (DEMO_REGISTRATION_ENABLED) {
+      startResendCountdown(0);
+      showStep2();
+      return;
+    }
 
-      step1Form.hidden = true;
-      if (step2Form) {
-        step2Form.hidden = false;
-        const targetText = document.getElementById('otp-target-mobile');
-        if (targetText) targetText.textContent = mob.normalized;
-        document.getElementById('otp-code-input')?.focus();
-      }
-      showToast({ type: 'info', message: `کد آزمایشی (${DEMO_OTP}) فقط برای نمایش است؛ هیچ کدی ارسال نشد.` });
-    }, 350);
+    await requestOtp();
   });
 
-  // Step 2: OTP Confirmation
-  const otpInput = document.getElementById('otp-code-input');
-  const otpError = document.getElementById('otp-code-error');
-  const otpSubmitBtn = document.getElementById('otp-submit-btn');
+  otpBackBtn?.addEventListener('click', () => {
+    verificationToken = null;
+    populateStep1();
+    showStep1();
+  });
 
-  document.getElementById('otp-back-btn')?.addEventListener('click', () => {
-    if (step2Form) step2Form.hidden = true;
-    if (step1Form) step1Form.hidden = false;
+  otpResendBtn?.addEventListener('click', async () => {
+    if (!pendingUserData || submitting || resendSeconds > 0) return;
+    submitting = true;
+    setButtonLoading(otpResendBtn, true, 'در حال ارسال...');
+
+    try {
+      const res = await requestRegistrationOtp(pendingUserData.mobile);
+      if (!res.ok) {
+        setAlert(otpAlert, 'is-error', res.message);
+        return;
+      }
+
+      verificationToken = null;
+      if (otpInput) otpInput.value = '';
+      if (otpError) otpError.textContent = '';
+      otpInput?.classList.remove('is-invalid');
+      clearAlert(otpAlert);
+      startResendCountdown(res.data?.resend_after_seconds ?? 60);
+      setAlert(otpAlert, 'is-info', 'کد جدید ارسال شد.');
+    } catch {
+      setAlert(otpAlert, 'is-error', 'خطای شبکه در ارتباط با سرور.');
+    } finally {
+      submitting = false;
+      setButtonLoading(otpResendBtn, false);
+    }
   });
 
   step2Form?.addEventListener('submit', (e) => {
     e.preventDefault();
-    if (!pendingUserData || submitting) return;
-    if (otpError) otpError.textContent = '';
-    otpInput?.classList.remove('is-invalid');
-
-    const check = validateOtpCode(otpInput?.value || '');
-    if (!check.valid) {
-      if (otpError) otpError.textContent = check.message;
-      otpInput?.classList.add('is-invalid');
-      return;
-    }
-
-    if (check.normalized !== DEMO_OTP) {
-      if (otpError) otpError.textContent = 'کد تأیید واردشده نادرست است.';
-      otpInput?.classList.add('is-invalid');
-      return;
-    }
-
-    submitting = true;
-    setButtonLoading(otpSubmitBtn, true, 'در حال بررسی...');
-
-    window.setTimeout(() => {
-      submitting = false;
-      setButtonLoading(otpSubmitBtn, false);
-      pendingUserData = null;
-      if (otpInput) otpInput.value = '';
-      step2Form.hidden = true;
-      step1Form.hidden = false;
-      step1Form.reset();
-      strengthSegs.forEach((seg) => { seg.className = 'strength-seg'; });
-      if (strengthText) strengthText.textContent = 'قدرت رمز عبور';
-      if (formAlert) {
-        formAlert.className = 'form-alert is-info';
-        formAlert.textContent = 'این فقط بررسی نمایشی بود؛ حسابی ایجاد نشد و اطلاعاتی ذخیره یا ارسال نشد. ثبت‌نام واقعی به سرویس بک‌اند نیاز دارد.';
-        formAlert.hidden = false;
-      }
-      showToast({ type: 'info', message: 'ثبت‌نام واقعی هنوز به سرویس بک‌اند متصل نیست؛ اطلاعات ذخیره یا ارسال نشد.' });
-    }, 350);
+    void submitOtp();
   });
 }

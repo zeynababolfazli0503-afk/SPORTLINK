@@ -4,10 +4,27 @@
  */
 
 import { getCurrentUser } from '../auth.js';
-import { getFavoriteClubEntities, getFavoriteSportEntities, toggleSportFavorite } from '../favorites.js';
+import { resolveClubIds } from '../api/resolver.js';
+import { getFavorites, getFavoriteSportEntities, toggleSportFavorite } from '../favorites.js';
 import { getCategoryById } from '../data.js';
 import { createClubCardHtml, bindClubCardActions } from '../components/club-card.js';
 import { escapeHtml, showToast } from '../components/ui.js';
+
+const EMPTY_FAVORITE_CLUBS_HTML = `
+  <div class="state-box">
+    <h3>هنوز باشگاهی به علاقه‌مندی‌ها اضافه نشده است</h3>
+    <p>می‌توانید از دایرکتوری باشگاه‌های مشهد مجموعه‌های موردنظر خود را نشان کنید.</p>
+    <a href="/pages/clubs.html" class="btn btn-primary">مشاهده باشگاه‌های مشهد</a>
+  </div>
+`;
+
+const UNAVAILABLE_FAVORITE_CLUBS_HTML = `
+  <div class="state-box">
+    <h3>هیچ باشگاهی در علاقه‌مندی‌ها در دسترس نیست</h3>
+    <p>برخی باشگاه‌های ذخیره‌شده فعلاً در API یا LocalStorage قابل پیدا کردن نیستند.</p>
+    <a href="/pages/clubs.html" class="btn btn-primary">مشاهده دایرکتوری باشگاه‌ها</a>
+  </div>
+`;
 
 export function initFavoritesPage() {
   const user = getCurrentUser();
@@ -21,24 +38,41 @@ export function initFavoritesPage() {
       : 'شما به‌عنوان مهمان در حال مشاهده هستید؛ علاقه‌مندی‌ها به‌صورت موقت در مرورگر شما ذخیره می‌شوند.';
   }
 
-  const renderFavClubs = () => {
+  const renderFavClubs = async () => {
     if (!clubsContainer) return;
-    const clubs = getFavoriteClubEntities();
+
+    const { clubs, unresolved, error, apiAvailable } = await resolveClubIds(
+      getFavorites().clubs
+    );
+    const parts = [];
+
+    if (unresolved.length > 0) {
+      parts.push(`
+        <div class="form-alert is-warning" style="margin-bottom:1rem;">
+          ${unresolved.length} باشگاه در علاقه‌مندی‌ها در دسترس نیست و نمایش داده نشد.
+        </div>
+      `);
+    } else if (error && !apiAvailable) {
+      parts.push(`
+        <div class="form-alert is-warning" style="margin-bottom:1rem;">
+          اتصال به API ممکن نشد؛ از باشگاه‌های ذخیره‌شده محلی استفاده می‌شود.
+        </div>
+      `);
+    }
+
     if (clubs.length === 0) {
       clubsContainer.className = '';
-      clubsContainer.innerHTML = `
-        <div class="state-box">
-          <h3>هنوز باشگاهی به علاقه‌مندی‌ها اضافه نشده است</h3>
-          <p>می‌توانید از دایرکتوری باشگاه‌های مشهد مجموعه‌های موردنظر خود را نشان کنید.</p>
-          <a href="/pages/clubs.html" class="btn btn-primary">مشاهده باشگاه‌های مشهد</a>
-        </div>
-      `;
+      clubsContainer.innerHTML =
+        parts.join('') +
+        (unresolved.length > 0 ? UNAVAILABLE_FAVORITE_CLUBS_HTML : EMPTY_FAVORITE_CLUBS_HTML);
       return;
     }
-    clubsContainer.className = 'grid-3';
-    clubsContainer.innerHTML = clubs.map(createClubCardHtml).join('');
+
+    clubsContainer.className = '';
+    parts.push(`<div class="grid-3">${clubs.map(createClubCardHtml).join('')}</div>`);
+    clubsContainer.innerHTML = parts.join('');
     bindClubCardActions(clubsContainer, (type) => {
-      if (type === 'favorite') renderFavClubs();
+      if (type === 'favorite') void renderFavClubs();
     });
   };
 

@@ -6,6 +6,7 @@
 
 import { MASHHAD_NEIGHBORHOODS, CLUB_TYPES, FACILITIES, formatNumberFa } from '../data.js';
 import { getPublishedClubs, getSportsList, saveClubs, getClubs } from '../storage.js';
+import { fetchCatalogAll, resolveCatalogSource } from '../api/catalog.js';
 import {
   filterClubs,
   sortClubs,
@@ -22,9 +23,20 @@ import { bindSearchBox } from '../components/search-box.js';
 import { getCompareIds, clearCompare } from '../comparison.js';
 import { escapeHtml } from '../components/ui.js';
 
+const USE_API_CLUBS = import.meta.env.VITE_USE_API_CLUBS === 'true';
+const API_PAGE_SIZE = 50;
+
 export function initClubsPage() {
-  const allPublished = getPublishedClubs();
   const sports = getSportsList();
+  const apiMode = USE_API_CLUBS;
+  let apiClubs = [];
+  let apiLoaded = false;
+  let apiError = null;
+  let apiLoading = false;
+  let apiFailed = false;
+  let apiRequestSeq = 0;
+  let apiInFlight = null;
+  let lastApiSignature = '';
 
   const state = {
     query: getQueryParam('q', ''),
@@ -50,6 +62,16 @@ export function initClubsPage() {
   const paginationEl = document.getElementById('clubs-pagination');
   const mobileMoreWrap = document.getElementById('clubs-mobile-more-wrap');
   const mobileMoreBtn = document.getElementById('clubs-mobile-more-btn');
+
+  const apiStatusEl = document.createElement('div');
+  apiStatusEl.id = 'clubs-api-status';
+  apiStatusEl.hidden = true;
+  apiStatusEl.setAttribute('role', 'status');
+  if (resultsGrid?.parentElement) {
+    resultsGrid.parentElement.insertBefore(apiStatusEl, resultsGrid);
+  } else {
+    document.body.appendChild(apiStatusEl);
+  }
 
   if (searchInput) searchInput.value = state.query;
 
@@ -254,8 +276,11 @@ export function initClubsPage() {
       // One impression per explicit, non-empty, newly submitted query only.
       if (isNewGenuineSearch(term, lastCountedQuery)) {
         lastCountedQuery = String(term || '').trim();
-        const matched = sortClubs(filterClubs(allPublished, state, sports), state.sortBy, term);
-        saveClubs(recordSearchImpressions(getClubs(), matched.map((c) => c.id), term));
+
+        if (!apiMode) {
+          const matched = sortClubs(filterClubs(getPublishedClubs(), state, sports), state.sortBy, term);
+          saveClubs(recordSearchImpressions(getClubs(), matched.map((c) => c.id), term));
+        }
       }
 
       syncUrlAndRender();
@@ -340,6 +365,113 @@ export function initClubsPage() {
     document.getElementById('clear-all-active-filters')?.addEventListener('click', resetAllFilters);
   }
 
+  function getApiSignature() {
+    return JSON.stringify([
+      state.query,
+      state.neighborhood,
+      state.sport,
+      state.type,
+      state.priceRange,
+      state.facilities,
+      state.sortBy,
+    ]);
+  }
+
+  function setApiStatus(mode, error = null) {
+    if (!apiMode) {
+      apiStatusEl.hidden = true;
+      apiStatusEl.innerHTML = '';
+      return;
+    }
+
+    if (mode === 'ready') {
+      apiStatusEl.hidden = true;
+      apiStatusEl.innerHTML = '';
+      return;
+    }
+
+    apiStatusEl.hidden = false;
+    apiStatusEl.setAttribute('role', mode === 'error' ? 'alert' : 'status');
+
+    if (mode === 'loading') {
+      apiStatusEl.innerHTML = '<div style="padding:0.75rem 1rem;border:1px solid var(--border);border-radius:var(--radius);background:var(--card);color:var(--muted);">در حال به‌روزرسانی اطلاعات...</div>';
+      return;
+    }
+
+    const message = error?.message || 'دریافت اطلاعات باشگاه‌ها ممکن نشد.';
+    apiStatusEl.innerHTML = `
+      <div class="state-box api-status-box">
+        <h3>بارگذاری اطلاعات از سرور ممکن نشد</h3>
+        <p>${escapeHtml(message)}</p>
+        <p>داده‌های LocalStorage نمایش داده می‌شوند.</p>
+        <button type="button" class="btn btn-primary" id="api-retry-btn">تحقیق دوباره</button>
+      </div>
+    `;
+    document.getElementById('api-retry-btn')?.addEventListener('click', retryApiLoad);
+  }
+
+  async function loadApiClubs() {
+    if (!apiMode) return;
+
+    if (apiInFlight) apiInFlight.abort();
+
+    const controller = new AbortController();
+    apiInFlight = controller;
+    const sequence = ++apiRequestSeq;
+    apiLoading = true;
+    apiError = null;
+    lastApiSignature = getApiSignature();
+    setApiStatus('loading');
+    renderResults();
+
+    try {
+      const result = await fetchCatalogAll(
+        {
+          query: state.query,
+          neighborhood: state.neighborhood,
+          sport: state.sport,
+          type: state.type,
+          priceRange: state.priceRange,
+          facilities: state.facilities,
+          sortBy: state.sortBy,
+        },
+        {
+          signal: controller.signal,
+          retries: 1,
+          pageSize: API_PAGE_SIZE,
+        }
+      );
+
+      if (sequence !== apiRequestSeq) return;
+
+      apiClubs = result.clubs;
+      apiLoaded = true;
+      apiError = null;
+      apiFailed = false;
+      lastApiSignature = getApiSignature();
+      setApiStatus('ready');
+    } catch (error) {
+      if (error?.name === 'AbortError' || sequence !== apiRequestSeq) return;
+
+      apiError = error;
+      apiClubs = [];
+      apiLoaded = false;
+      apiFailed = true;
+      lastApiSignature = getApiSignature();
+      setApiStatus('error', error);
+    } finally {
+      if (sequence === apiRequestSeq) apiLoading = false;
+      if (apiInFlight === controller) apiInFlight = null;
+    }
+
+    if (sequence === apiRequestSeq) renderResults();
+  }
+
+  function retryApiLoad() {
+    apiFailed = false;
+    loadApiClubs();
+  }
+
   function syncUrlAndRender() {
     updateQueryParams({
       q: state.query,
@@ -351,12 +483,49 @@ export function initClubsPage() {
       sort: state.sortBy === 'relevant' ? '' : state.sortBy,
       page: state.page > 1 ? state.page : '',
     });
+
+    if (apiMode) {
+      const signature = getApiSignature();
+      if (signature !== lastApiSignature && !apiFailed) {
+        lastApiSignature = signature;
+        loadApiClubs();
+        return;
+      }
+    }
+
     renderResults();
   }
 
   function renderResults() {
-    const filtered = filterClubs(allPublished, state, sports);
-    const sorted = sortClubs(filtered, state.sortBy, state.query);
+    const resolved = resolveCatalogSource({
+      apiMode,
+      apiLoaded,
+      apiError,
+      apiClubs,
+      localClubs: getPublishedClubs(),
+    });
+
+    if (resolved.source === 'loading') {
+      if (resultsCountEl) resultsCountEl.textContent = 'در حال بارگذاری...';
+      renderActiveFilters();
+      renderCompareFloatingBar();
+
+      if (!resultsGrid) return;
+
+      resultsGrid.className = '';
+      resultsGrid.innerHTML = `
+        <div class="state-box">
+          <h3>در حال بارگذاری باشگاه‌ها...</h3>
+          <p>لطفاً کمی صبر کنید.</p>
+        </div>
+      `;
+      if (paginationEl) paginationEl.innerHTML = '';
+      if (mobileMoreWrap) mobileMoreWrap.hidden = true;
+      return;
+    }
+
+    const filtered = filterClubs(resolved.clubs, state, sports);
+    const sorted = apiMode && apiLoaded ? filtered : sortClubs(filtered, state.sortBy, state.query);
 
     if (resultsCountEl) {
       resultsCountEl.textContent = `${formatNumberFa(sorted.length)} مجموعه ورزشی یافت شد`;
@@ -446,5 +615,10 @@ export function initClubsPage() {
   });
 
   renderDesktopFilters();
-  renderResults();
+
+  if (apiMode) {
+    loadApiClubs();
+  } else {
+    renderResults();
+  }
 }
