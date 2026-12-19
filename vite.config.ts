@@ -64,6 +64,7 @@ export default defineConfig(() => {
               !urlPath.startsWith('/src/') &&
               !urlPath.startsWith('/assets/') &&
               !urlPath.startsWith('/pages/') &&
+              !urlPath.startsWith('/api/') &&
               !path.extname(urlPath)
             ) {
               const candidate = path.resolve(projectDir, 'pages', `${urlPath.replace(/^\/+/, '')}.html`);
@@ -114,6 +115,11 @@ export default defineConfig(() => {
       allowedHosts: true,
       hmr: process.env.DISABLE_HMR !== 'true',
       watch: process.env.DISABLE_HMR === 'true' ? null : {},
+      proxy: {
+        '/api': {
+          target: 'http://localhost:8000',
+        },
+      },
     },
   };
 });

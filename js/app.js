@@ -7,7 +7,7 @@
 import { startLoadingBar, finishLoadingBar, initNetworkBanner } from './components/ui.js';
 import { renderHeader } from './components/header.js';
 import { renderFooter } from './components/footer.js';
-import { refreshSessionActivity, hasSessionExpired } from './auth.js';
+import { refreshSessionActivity, hasSessionExpired, checkSession } from './auth.js';
 
 import { initHomePage } from './pages/home.js';
 import { initClubsPage } from './pages/clubs.js';
@@ -72,35 +72,36 @@ function setupSessionActivityWatcher() {
   events.forEach((ev) => window.addEventListener(ev, onActivity, { passive: true }));
 }
 
-document.addEventListener('DOMContentLoaded', () => {
-  startLoadingBar();
-  initNetworkBanner();
-  setupSessionActivityWatcher();
+  document.addEventListener('DOMContentLoaded', async () => {
+    startLoadingBar();
+    initNetworkBanner();
+    setupSessionActivityWatcher();
+    await checkSession();
 
-  const pageKey = document.body.dataset.page || 'home';
-  const entry = PAGE_CONTROLLERS[pageKey];
+    const pageKey = document.body.dataset.page || 'home';
+    const entry = PAGE_CONTROLLERS[pageKey];
 
-  renderHeader(entry?.navKey || '');
-  renderFooter();
+    renderHeader(entry?.navKey || '');
+    renderFooter();
 
-  try {
-    if (entry && typeof entry.init === 'function') {
-      entry.init();
+    try {
+      if (entry && typeof entry.init === 'function') {
+        entry.init();
+      }
+    } catch (err) {
+      console.error('Page initialization error:', err);
+      const mainEl = document.querySelector('main');
+      if (mainEl) {
+        mainEl.innerHTML = `
+          <div class="container error-page-box">
+            <div class="error-code">خطا</div>
+            <h1>خطا در بارگذاری صفحه</h1>
+            <p>در پردازش اطلاعات این صفحه مشکلی رخ داد. لطفاً دوباره تلاش کنید.</p>
+            <a href="/index.html" class="btn btn-primary">بازگشت به صفحه اصلی</a>
+          </div>
+        `;
+      }
+    } finally {
+      window.setTimeout(finishLoadingBar, 120);
     }
-  } catch (err) {
-    console.error('Page initialization error:', err);
-    const mainEl = document.querySelector('main');
-    if (mainEl) {
-      mainEl.innerHTML = `
-        <div class="container error-page-box">
-          <div class="error-code">خطا</div>
-          <h1>خطا در بارگذاری صفحه</h1>
-          <p>در پردازش اطلاعات این صفحه مشکلی رخ داد. لطفاً دوباره تلاش کنید.</p>
-          <a href="/index.html" class="btn btn-primary">بازگشت به صفحه اصلی</a>
-        </div>
-      `;
-    }
-  } finally {
-    window.setTimeout(finishLoadingBar, 120);
-  }
-});
+  });

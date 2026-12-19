@@ -32,11 +32,59 @@ test('Live PostgreSQL integration lifecycle (migrations, seeds, constraints, tri
     const applied = await migrateUp(pool);
     assert.equal(applied.length, 4);
 
-    // Verify exact 30 domain tables exist
+    // Verify the 30 domain tables exist. A small allowlist of Django framework
+    // tables (auth/contenttypes/sessions) may also be present from pre-migration
+    // setup; the project schema itself is exactly these 30 tables.
+    const EXPECTED_DOMAIN_TABLES = [
+      'admin_activity_logs',
+      'cities',
+      'club_change_requests',
+      'club_daily_metrics',
+      'club_edit_history',
+      'club_facilities',
+      'club_images',
+      'club_management_requests',
+      'club_operating_hours',
+      'club_reports',
+      'club_sports',
+      'club_types',
+      'clubs',
+      'contact_messages',
+      'facilities',
+      'neighborhoods',
+      'notification_user_states',
+      'notifications',
+      'otp_verifications',
+      'platform_settings',
+      'sports',
+      'sports_categories',
+      'stored_files',
+      'sub_admin_permissions',
+      'user_comparisons',
+      'user_favorite_clubs',
+      'user_favorite_sports',
+      'user_search_history',
+      'user_sessions',
+      'users',
+    ];
+    const FRAMEWORK_TABLES = new Set([
+      'auth_group',
+      'auth_group_permissions',
+      'auth_permission',
+      'django_content_type',
+      'django_session',
+    ]);
     const tablesRes = await pool.query(
-      `SELECT tablename FROM pg_tables WHERE schemaname = 'public' AND tablename <> 'schema_migrations' ORDER BY tablename`
+      `SELECT tablename FROM pg_tables WHERE schemaname = 'public' AND tablename <> 'schema_migrations'`
     );
-    assert.equal(tablesRes.rows.length, 30);
+    const actualTables = tablesRes.rows.map((row) => row.tablename);
+    const unexpectedTables = actualTables.filter(
+      (name) => !EXPECTED_DOMAIN_TABLES.includes(name) && !FRAMEWORK_TABLES.has(name)
+    );
+    const missingDomainTables = EXPECTED_DOMAIN_TABLES.filter((name) => !actualTables.includes(name));
+    assert.equal(unexpectedTables.length, 0, `Unexpected tables: ${unexpectedTables.join(', ')}`);
+    assert.equal(missingDomainTables.length, 0, `Missing domain tables: ${missingDomainTables.join(', ')}`);
+    assert.equal(EXPECTED_DOMAIN_TABLES.length, 30);
 
     // Idempotent catalog & dev seeding (run twice)
     await seedCatalog(pool);
@@ -156,7 +204,17 @@ test('Live PostgreSQL integration lifecycle (migrations, seeds, constraints, tri
     const remainingTables = await pool.query(
       `SELECT tablename FROM pg_tables WHERE schemaname = 'public' AND tablename <> 'schema_migrations'`
     );
-    assert.equal(remainingTables.rows.length, 0);
+    // Only the out-of-scope Django framework tables may remain; every project
+    // domain table must be dropped by the reversible down migration.
+    const remainingNames = remainingTables.rows.map((row) => row.tablename);
+    const unexpectedAfterRollback = remainingNames.filter(
+      (name) => !FRAMEWORK_TABLES.has(name)
+    );
+    assert.equal(
+      unexpectedAfterRollback.length,
+      0,
+      `Unexpected domain tables after rollback: ${unexpectedAfterRollback.join(', ')}`
+    );
 
     const reapplied = await migrateUp(pool);
     assert.equal(reapplied.length, 4);

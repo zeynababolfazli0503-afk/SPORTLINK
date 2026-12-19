@@ -1,0 +1,1 @@
+"""SPORTLINK Django applications package."""

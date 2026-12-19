@@ -25,8 +25,11 @@
         <div class="container" style="display:flex;justify-content:center;">
           <div class="auth-card">
             <h1 style="font-size:1.5rem;margin-bottom:0.4rem;">ثبت‌نام در SPORTLINK</h1>
-            <p style="color:var(--text-muted);font-size:0.9rem;margin-bottom:1.5rem;">
-              ثبت‌نام واقعی هنوز متصل نیست. کد ثابت فقط برای بررسی رابط است؛ اطلاعاتی ذخیره یا به سرور ارسال نمی‌شود. اطلاعات واقعی وارد نکنید.
+            <p style="color:var(--text-muted);font-size:0.9rem;margin-bottom:1rem;">
+              ثبت‌نام واقعی است؛ کد تأیید ۶ رقمی به شماره موبایل شما ارسال می‌شود و یک‌بار مصرف است.
+            </p>
+            <p id="register-demo-note" class="form-alert is-info" hidden>
+              حالت توسعه: چون حالت API خاموش است، ثبت‌نام محلی LocalStorage انجام می‌شود.
             </p>
 
             <div id="register-form-alert" class="form-alert" hidden style="margin-bottom:1rem;"></div>
@@ -85,27 +88,32 @@
                 <span class="field-error" id="reg-terms-error"></span>
               </div>
 
-              <button type="submit" class="btn btn-primary" id="reg-submit-btn" style="width:100%;">بررسی اطلاعات آزمایشی</button>
+              <button type="submit" class="btn btn-primary" id="reg-submit-btn" style="width:100%;">درخواست کد تأیید</button>
 
               <div style="text-align:center;font-size:0.875rem;">
                 <a href="/pages/login.html" style="color:var(--gray-light);">قبلاً ثبت‌نام کرده‌اید؟ ورود به حساب</a>
               </div>
             </form>
 
-            <!-- Step 2: Simulated OTP Confirmation -->
+            <!-- Step 2: OTP Confirmation -->
             <form id="otp-verify-form" class="form-stack" hidden novalidate>
               <div class="form-alert is-info">
-                کد تأیید آزمایشی ۶ رقمی (<strong>482910</strong>) برای شماره <strong id="otp-target-mobile" class="tabular-nums"></strong> در همین صفحه نمایش داده می‌شود؛ در نسخه نمایشی هیچ کدی ارسال نشد.
+                کد تأیید ۶ رقمی که به <strong id="otp-target-mobile" class="tabular-nums"></strong> ارسال شده است؛ کد یک‌بار مصرف است.
               </div>
+              <div id="otp-demo-note" class="form-alert is-info" hidden>
+                حالت توسعه: کد آزمایشی <strong>482910</strong> فقط وقتی حالت API خاموش است نمایش داده می‌شود.
+              </div>
+              <div id="otp-alert" class="form-alert" hidden style="margin-bottom:0.75rem;"></div>
               <div class="form-group">
                 <label class="form-label" for="otp-code-input">کد یک‌بارمصرف</label>
-                <input type="text" id="otp-code-input" class="form-control tabular-nums" inputmode="numeric" maxlength="6" placeholder="۶ رقم" />
+                <input type="text" id="otp-code-input" class="form-control tabular-nums" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="۶ رقم" />
                 <span class="field-error" id="otp-code-error"></span>
               </div>
               <div style="display:flex;gap:0.75rem;">
                 <button type="button" class="btn btn-ghost" id="otp-back-btn">ویرایش اطلاعات</button>
-                <button type="submit" class="btn btn-primary" id="otp-submit-btn" style="flex:1;">بررسی نمایشی کد</button>
+                <button type="submit" class="btn btn-primary" id="otp-submit-btn" style="flex:1;">تأیید کد و ثبت‌نام</button>
               </div>
+              <button type="button" class="btn btn-secondary btn-sm" id="otp-resend-btn" style="margin-top:0.75rem;">ارسال مجدد کد</button>
             </form>
           </div>
         </div>

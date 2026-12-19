@@ -6,7 +6,8 @@
  */
 
 import { getCurrentUser } from '../auth.js';
-import { getPublishedClubs, getReports } from '../storage.js';
+import { getReports, getPublishedClubs } from '../storage.js';
+import { resolveClubDirectory, findClubInDirectory } from '../api/resolver.js';
 import { validateRequiredText } from '../validation.js';
 import { getQueryParam, requireAuthOrRedirect } from '../router.js';
 import { escapeHtml, showToast, setButtonLoading } from '../components/ui.js';
@@ -19,15 +20,38 @@ const REPORT_CATEGORIES = [
   'سایر موارد',
 ];
 
-export function initReportPage() {
+export async function initReportPage() {
   const user = getCurrentUser();
   if (!user) {
     requireAuthOrRedirect();
     return;
   }
 
-  const clubs = getPublishedClubs();
   const initialClubId = getQueryParam('clubId', '');
+  const { clubs, error, apiAvailable } = await resolveClubDirectory({
+    localClubs: getPublishedClubs(),
+  });
+
+  let preselectedId = initialClubId;
+  if (initialClubId) {
+    const found = findClubInDirectory(clubs, initialClubId);
+    if (found) preselectedId = found.id;
+  }
+
+  let selectableClubs = clubs;
+  if (initialClubId && !findClubInDirectory(clubs, initialClubId)) {
+    selectableClubs = [
+      ...clubs,
+      { id: initialClubId, name: 'باشگاه انتخاب‌شده', neighborhood: 'در دسترس نیست' },
+    ];
+  }
+
+  const warning =
+    error && !apiAvailable
+      ? 'اتصال به API ممکن نشد؛ از باشگاه‌های محلی استفاده می‌شود.'
+      : initialClubId && !findClubInDirectory(clubs, initialClubId)
+        ? 'باشگاه انتخاب‌شده در دسترس نیست.'
+        : '';
 
   const clubSelect = document.getElementById('rep-club-select');
   const categorySelect = document.getElementById('rep-category');
@@ -37,6 +61,14 @@ export function initReportPage() {
   const listEl = document.getElementById('my-reports-list');
   const evidenceInput = document.getElementById('rep-evidence');
   const evidenceHint = document.getElementById('rep-evidence-hint');
+
+  if (warning && clubSelect) {
+    const alert = document.createElement('div');
+    alert.className = 'form-alert is-warning';
+    alert.setAttribute('role', 'alert');
+    alert.textContent = warning;
+    clubSelect.insertAdjacentElement('afterend', alert);
+  }
 
   // The attachment input has no backend in the MVP; at least give real feedback
   // instead of silently accepting a file that is never used.
@@ -51,7 +83,9 @@ export function initReportPage() {
   if (clubSelect) {
     clubSelect.innerHTML = `
       <option value="">انتخاب باشگاه...</option>
-      ${clubs.map((c) => `<option value="${escapeHtml(c.id)}" ${c.id === initialClubId ? 'selected' : ''}>${escapeHtml(c.name)} (${escapeHtml(c.neighborhood)})</option>`).join('')}
+      ${selectableClubs
+        .map((c) => `<option value="${escapeHtml(c.id)}" ${c.id === preselectedId ? 'selected' : ''}>${escapeHtml(c.name)} (${escapeHtml(c.neighborhood)})</option>`)
+        .join('')}
     `;
   }
 

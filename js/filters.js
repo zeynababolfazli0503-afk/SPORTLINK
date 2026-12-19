@@ -69,7 +69,7 @@ export function filterClubs(clubs, criteria = {}, sportsList = []) {
         const max = Number(p.maxToman || min);
         if (priceRange === 'under_1m' && min > 1000000) return false;
         if (priceRange === '1m_2m' && (max < 1000000 || min > 2000000)) return false;
-        if (priceRange === 'over_2m' && max < 2000000) return false;
+        if (priceRange === 'over_2m' && max <= 2000000) return false;
       }
     }
 

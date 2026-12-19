@@ -1,20 +1,22 @@
 /**
- * SPORTLINK — Simulated Frontend Authentication & Session Module
- * IMPORTANT: No real backend exists in this MVP stage.
- * - Never stores plaintext passwords in LocalStorage.
- * - Login failures return a uniform non-enumerating message.
- * - Session expires after inactivity timeout without deactivating the user account.
+ * SPORTLINK — Authentication & Session Module
+ * Supports both real Django backend sessions (via /api/auth/*) and
+ * demo LocalStorage sessions (MVP fallback). Never stores passwords
+ * or tokens in LocalStorage.
  */
 
 import {
   getUsers,
   getSession,
   saveSession,
+  saveUsers,
   getSettings,
   KEYS,
   readJSON,
 } from './storage.js';
 import { validateIdentifier } from './validation.js';
+import { toJalaliDate } from './date.js';
+import { ApiError, apiRequest } from './api/client.js';
 
 /**
  * Demo role switching is a development aid only.
@@ -25,6 +27,171 @@ import { validateIdentifier } from './validation.js';
  */
 export const DEMO_AUTH_ENABLED = Boolean(import.meta.env?.DEV);
 
+const API_BASE = '/api';
+const API_CLUBS_ENABLED = import.meta.env?.VITE_USE_API_CLUBS === 'true';
+const DEMO_STORAGE_FALLBACK_ENABLED =
+  !API_CLUBS_ENABLED && import.meta.env?.MODE !== 'production';
+const SESSION_CHECK_ATTEMPTS = 2;
+const SESSION_CHECK_RETRY_DELAY_MS = 150;
+
+const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/**
+ * Normalize the backend snake_case user payload to the camelCase shape used by
+ * the UI while preserving the original fields. Demo users already use camelCase
+ * and pass through unchanged.
+ */
+export function normalizeApiUser(user) {
+  if (!user || typeof user !== 'object') return user;
+  if (user.first_name === undefined && user.last_name === undefined) return user;
+
+  const city = user.city && typeof user.city === 'object' ? user.city.name : user.city;
+  const firstName = user.first_name ?? user.firstName ?? '';
+  const lastName = user.last_name ?? user.lastName ?? '';
+
+  return {
+    ...user,
+    firstName,
+    lastName,
+    fullName: user.full_name || `${firstName} ${lastName}`.trim(),
+    email: user.email ?? '',
+    mobile: user.mobile ?? '',
+    avatar: user.avatar_url ?? user.avatar ?? '',
+    avatarUrl: user.avatar_url ?? user.avatarUrl ?? '',
+    city: city ?? user.city ?? '',
+    cityId: user.city?.id ?? user.cityId ?? null,
+    bio: user.bio ?? '',
+    notificationSoundEnabled: user.notification_sound_enabled ?? false,
+    isActive: user.is_active ?? true,
+    isStaff: user.is_staff ?? false,
+    isSuperuser: user.is_superuser ?? false,
+    adminPermissions: user.admin_permissions ?? user.adminPermissions ?? [],
+    managedClubId: user.managed_club_id ?? user.managedClubId ?? null,
+    createdAt: user.created_at ?? user.createdAt ?? null,
+    createdAtJalali: user.created_at ? toJalaliDate(user.created_at) : (user.createdAtJalali ?? ''),
+  };
+}
+
+async function authRequest(path, body, { method = 'POST' } = {}) {
+  const headers = { 'X-Requested-With': 'XMLHttpRequest' };
+  if (method !== 'GET') {
+    const csrfToken = await ensureCsrfToken();
+    if (!csrfToken) {
+      throw new ApiError('امکان تأیید امنیتی درخواست وجود ندارد. لطفاً صفحه را بازنشانی کنید.', {
+        status: 0,
+        code: 'csrf_unavailable',
+      });
+    }
+    headers['X-CSRFToken'] = csrfToken;
+  }
+  return apiRequest(path, { method, headers, body, credentials: 'include', retries: 0 });
+}
+
+function authErrorResult(error) {
+  return {
+    ok: false,
+    message: error?.message || 'درخواست ناموفق بود.',
+    code: error?.code,
+    status: error?.status,
+  };
+}
+
+// Cache for the real backend session user. Populated by checkSession() or
+// loginWithCredentials(). Kept in memory only — never written to LocalStorage.
+let cachedUser = null;
+let sessionChecked = false;
+let sessionPromise = null;
+
+/**
+ * Ensures CSRF cookie exists before a POST. If missing, fetches it from
+ * /api/auth/csrf/. Returns the token string or null if unavailable.
+ * Safe for non-browser environments (e.g. Node tests).
+ */
+async function ensureCsrfToken() {
+  if (typeof document === 'undefined') return null;
+  let token = getCsrfToken();
+  if (token) return token;
+  try {
+    const res = await fetch(`${API_BASE}/auth/csrf/`, {
+      credentials: 'include',
+      headers: { 'X-Requested-With': 'XMLHttpRequest' },
+    });
+    if (res.ok) {
+      token = getCsrfToken();
+    }
+  } catch {
+    // ignore — caller will handle missing token
+  }
+  return token || null;
+}
+
+/**
+ * Reads the `sportlink_csrftoken` cookie (CSRF_COOKIE_HTTPONLY=False allows JS access).
+ * Safe for non-browser environments (e.g. Node tests).
+ */
+function getCsrfToken() {
+  if (typeof document === 'undefined') return null;
+  const match = document.cookie.match(/(?:^|; )sportlink_csrftoken=([^;]*)/);
+  return match ? decodeURIComponent(match[1]) : null;
+}
+
+/**
+ * Asynchronously check the real Django session via /api/auth/session/.
+ * Retries transient failures once and does not cache a transient failure as a
+ * definitive "unauthenticated" result. A definitive server response is cached
+ * (including authenticated=false) so protected pages cannot fall back to a
+ * stale LocalStorage demo session when the real API is active.
+ */
+export async function checkSession({ force = false } = {}) {
+  if (sessionChecked && !force) return cachedUser;
+  if (sessionPromise) return sessionPromise;
+
+  sessionPromise = (async () => {
+    let lastError = null;
+
+    for (let attempt = 0; attempt < SESSION_CHECK_ATTEMPTS; attempt += 1) {
+      try {
+        const res = await fetch(`${API_BASE}/auth/session/`, {
+          credentials: 'include',
+          headers: { 'X-Requested-With': 'XMLHttpRequest' },
+        });
+
+        if (!res.ok) {
+          lastError = new Error(`session_check_failed_${res.status}`);
+          if (attempt < SESSION_CHECK_ATTEMPTS - 1) {
+            await delay(SESSION_CHECK_RETRY_DELAY_MS);
+            continue;
+          }
+          break;
+        }
+
+        const data = await res.json();
+        cachedUser = data.authenticated && data.user ? normalizeApiUser(data.user) : null;
+        sessionChecked = true;
+        return cachedUser;
+      } catch (error) {
+        lastError = error;
+        if (attempt < SESSION_CHECK_ATTEMPTS - 1) {
+          await delay(SESSION_CHECK_RETRY_DELAY_MS);
+          continue;
+        }
+      }
+    }
+
+    // Unknown state (network/server error): allow a later retry instead of
+    // permanently caching the user as logged out.
+    cachedUser = null;
+    sessionChecked = false;
+    return null;
+  })();
+
+  try {
+    return await sessionPromise;
+  } finally {
+    sessionPromise = null;
+  }
+}
+
 function getTimeoutMs() {
   const mins = Number(getSettings().sessionTimeoutMinutes || 30);
   return Math.max(5, mins) * 60 * 1000;
@@ -34,7 +201,6 @@ export function getActiveSession() {
   const session = getSession();
   if (!session) return null;
   if (Date.now() > Number(session.expiresAt || 0)) {
-    // Session expired due to inactivity — clear session only, keep account active
     saveSession(null);
     return null;
   }
@@ -42,6 +208,8 @@ export function getActiveSession() {
 }
 
 export function refreshSessionActivity() {
+  // Real backend session: Django handles sliding expiry via the session cookie.
+  if (cachedUser) return null;
   const session = getActiveSession();
   if (!session) return null;
   const now = Date.now();
@@ -54,7 +222,16 @@ export function refreshSessionActivity() {
   return updated;
 }
 
+/**
+ * Synchronous — returns cached real-backend user. Outside development builds,
+ * or when the real API is active, it does not fall back to LocalStorage demo
+ * users. In development with the catalog API disabled, the demo session remains
+ * available so the LocalStorage MVP path still works.
+ */
 export function getCurrentUser() {
+  if (cachedUser) return cachedUser;
+  if (!DEMO_STORAGE_FALLBACK_ENABLED) return null;
+
   const session = getActiveSession();
   if (!session) return null;
   const users = getUsers();
@@ -63,16 +240,17 @@ export function getCurrentUser() {
 }
 
 export function hasSessionExpired() {
+  if (cachedUser) return false;
   const raw = getSession();
   if (!raw) return false;
   return Date.now() > Number(raw.expiresAt || 0);
 }
 
 /**
- * Simulated login.
- * Never exposes whether mobile/email exists in system on error.
+ * Asynchronous real login via POST /api/auth/login/.
+ * Falls back to uniform error messages (no user enumeration).
  */
-export function loginWithCredentials(identifierRaw, passwordRaw) {
+export async function loginWithCredentials(identifierRaw, passwordRaw) {
   const idCheck = validateIdentifier(identifierRaw);
   const pwd = String(passwordRaw || '');
 
@@ -83,17 +261,54 @@ export function loginWithCredentials(identifierRaw, passwordRaw) {
     return { ok: false, field: 'password', message: 'رمز عبور را وارد کنید.' };
   }
 
-  const unavailableMessage = 'ورود با رمز عبور تا اتصال سرویس احراز هویت فعال نیست.';
+  const csrfToken = await ensureCsrfToken();
+  if (!csrfToken) {
+    return {
+      ok: false,
+      field: 'csrf',
+      message: 'امکان تأكيد امنیتی درخواست وجود ندارد. لطفاً صفحه را بازنشانی کنید.',
+    };
+  }
 
-  return {
-    ok: false,
-    field: 'unavailable',
-    message: DEMO_AUTH_ENABLED
-      ? `${unavailableMessage} برای بررسی نقش‌ها از ورودهای آزمایشی استفاده کنید.`
-      : unavailableMessage,
-  };
+  try {
+    const res = await fetch(`${API_BASE}/auth/login/`, {
+      method: 'POST',
+      credentials: 'include',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-CSRFToken': csrfToken,
+        'X-Requested-With': 'XMLHttpRequest',
+      },
+      body: JSON.stringify({ identifier: idCheck.normalized, password: pwd }),
+    });
+
+    const data = await res.json();
+
+    if (res.ok && data.user) {
+      cachedUser = normalizeApiUser(data.user);
+      sessionChecked = true;
+      // Clear any stale demo LocalStorage session so real user takes precedence
+      saveSession(null);
+      return { ok: true, user: cachedUser };
+    }
+
+    return {
+      ok: false,
+      field: 'unavailable',
+      message: data.detail || 'ورود ناموفق بود.',
+    };
+  } catch {
+    return {
+      ok: false,
+      field: 'unavailable',
+      message: 'خطای شبکه در ارتباط با سرور.',
+    };
+  }
 }
 
+/**
+ * Demo login — preserved for development builds only.
+ */
 export function loginAsDemoAccount(userId) {
   if (!DEMO_AUTH_ENABLED) {
     return { ok: false, message: 'ورود آزمایشی فقط در محیط توسعه در دسترس است.' };
@@ -109,11 +324,165 @@ export function loginAsDemoAccount(userId) {
     lastActivityAt: now,
     expiresAt: now + getTimeoutMs(),
   });
+  cachedUser = match;
+  sessionChecked = true;
   return { ok: true, user: match };
 }
 
-export function logoutUser() {
+/**
+ * Asynchronous logout — calls POST /api/auth/logout/ and always clears local
+ * auth state. Returns a result so callers never report success after a failed
+ * server request; development-only LocalStorage sessions can still be cleared
+ * locally when no real user was cached.
+ */
+export async function logoutUser() {
+  const hadCachedUser = Boolean(cachedUser);
+  let failure = null;
+
+  try {
+    const csrfToken = await ensureCsrfToken();
+    if (!csrfToken) throw new Error('csrf_unavailable');
+    const res = await fetch(`${API_BASE}/auth/logout/`, {
+      method: 'POST',
+      credentials: 'include',
+      headers: {
+        'X-Requested-With': 'XMLHttpRequest',
+        'X-CSRFToken': csrfToken,
+      },
+    });
+    if (!res.ok) {
+      throw new Error(`خروج ناموفق بود (${res.status})`);
+    }
+  } catch (error) {
+    failure = error;
+  }
+
+  cachedUser = null;
   saveSession(null);
+
+  if (!failure) {
+    sessionChecked = true;
+    return { ok: true };
+  }
+
+  const demoOnlyFailure = !API_CLUBS_ENABLED && DEMO_AUTH_ENABLED && !hadCachedUser;
+  if (demoOnlyFailure) {
+    sessionChecked = true;
+    return { ok: true };
+  }
+
+  sessionChecked = false;
+  return {
+    ok: false,
+    message: 'خروج از حساب کاربری ممکن نشد. لطفاً دوباره تلاش کنید.',
+  };
+}
+
+/**
+ * Development-only LocalStorage registration. Creates a user record without a
+ * password and a demo session; never persists the password. Used only when the
+ * catalog API mode is disabled in a development build.
+ */
+export function registerDemoUser({ firstName, lastName, email, mobile }) {
+  if (!DEMO_AUTH_ENABLED) {
+    return { ok: false, message: 'ثبت‌نام آزمایشی فقط در محیط توسعه در دسترس است.' };
+  }
+
+  const users = getUsers();
+  if (users.some((user) => user.mobile === mobile && user.active !== false)) {
+    return { ok: false, code: 'mobile_already_exists', message: 'این شماره موبایل قبلاً ثبت شده است.' };
+  }
+  if (
+    email &&
+    users.some(
+      (user) => user.email && user.email.toLowerCase() === email.toLowerCase() && user.active !== false,
+    )
+  ) {
+    return { ok: false, code: 'email_already_exists', message: 'این ایمیل قبلاً ثبت شده است.' };
+  }
+
+  const user = {
+    id: `demo-user-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+    firstName,
+    lastName,
+    email: email || null,
+    mobile,
+    role: 'user',
+    city: 'مشهد',
+    bio: '',
+    avatar: '',
+    managedClubId: null,
+    createdAtJalali: new Date().toLocaleDateString('fa-IR'),
+    active: true,
+  };
+
+  saveUsers([...users, user]);
+  const now = Date.now();
+  saveSession({
+    userId: user.id,
+    role: user.role,
+    loginAt: now,
+    lastActivityAt: now,
+    expiresAt: now + getTimeoutMs(),
+  });
+  cachedUser = user;
+  sessionChecked = true;
+  return { ok: true, user };
+}
+
+export async function requestRegistrationOtp(mobile) {
+  try {
+    const data = await authRequest(`${API_BASE}/auth/otp/request/`, { mobile, purpose: 'register' });
+    return { ok: true, data };
+  } catch (error) {
+    return authErrorResult(error);
+  }
+}
+
+export async function verifyRegistrationOtp(mobile, code) {
+  try {
+    const data = await authRequest(`${API_BASE}/auth/otp/verify/`, {
+      mobile,
+      purpose: 'register',
+      code,
+    });
+    return { ok: true, data };
+  } catch (error) {
+    return authErrorResult(error);
+  }
+}
+
+export async function registerWithOtp({
+  firstName,
+  lastName,
+  email,
+  mobile,
+  password,
+  verificationToken,
+}) {
+  try {
+    const data = await authRequest(`${API_BASE}/auth/register/`, {
+      first_name: firstName,
+      last_name: lastName,
+      email: email || '',
+      mobile,
+      password,
+      accept_terms: true,
+      verification_token: verificationToken,
+    });
+
+    if (!data?.user) {
+      return { ok: false, message: 'پاسخ نامعتبر از سرور دریافت شد.', code: 'invalid_response' };
+    }
+
+    const user = normalizeApiUser(data.user);
+    cachedUser = user;
+    sessionChecked = true;
+    saveSession(null);
+    return { ok: true, user };
+  } catch (error) {
+    return authErrorResult(error);
+  }
 }
 
 export function exportCurrentUserData() {

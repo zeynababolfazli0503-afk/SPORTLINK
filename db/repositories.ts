@@ -92,12 +92,12 @@ export async function recordSearchHistoryTx(
   await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [params.userId]);
 
   await client.query(
-  `INSERT INTO user_search_history (user_id, query_term, search_mode, searched_at)
-   VALUES ($1, $2, $3::search_mode, clock_timestamp())
-   ON CONFLICT (user_id, query_term, search_mode) DO UPDATE
-     SET searched_at = clock_timestamp()`,
-  [params.userId, cleanTerm, params.searchMode]
-);
+    `INSERT INTO user_search_history (user_id, query_term, search_mode, searched_at)
+     VALUES ($1, $2, $3::search_mode, clock_timestamp())
+     ON CONFLICT (user_id, query_term, search_mode) DO UPDATE
+       SET searched_at = clock_timestamp()`,
+    [params.userId, cleanTerm, params.searchMode]
+  );
 
   await client.query(
     `DELETE FROM user_search_history

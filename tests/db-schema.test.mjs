@@ -3,9 +3,10 @@ import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { loadMigrationPairs } from '../db/migrate.js';
-import { deterministicUuid, normalizeScheduleTime } from '../db/ids.js';
-import { loadDbConfig, hasExplicitDbCredentials } from '../db/config.js';
+import { execSync } from 'node:child_process';
+import { loadMigrationPairs } from '../db/migrate.ts';
+import { deterministicUuid, normalizeScheduleTime } from '../db/ids.ts';
+import { loadDbConfig, hasExplicitDbCredentials } from '../db/config.ts';
 import {
   INITIAL_CLUBS,
   CATEGORIES,
@@ -143,9 +144,18 @@ test('Catalog and seed mapping align 100% with js/data.js records', () => {
 });
 
 test('.env.example provides PG environment variables without committing .env secrets', () => {
-  const gitignore = readFileSync(resolve(ROOT, '.gitignore'), 'utf8');
-assert.match(gitignore, /^\.env\*$/m);
-assert.match(gitignore, /^!\.env\.example$/m);
+  // .env must exist locally but must NOT be tracked by Git
+  assert.ok(existsSync(resolve(ROOT, '.env')), '.env must exist locally for development');
+  assert.equal(
+    gitIsIgnored('.env'),
+    true,
+    '.env must be listed in .gitignore and never tracked'
+  );
+  assert.equal(
+    gitIsTracked('.env'),
+    false,
+    '.env must not be tracked by Git'
+  );
   const envExample = readFileSync(resolve(ROOT, '.env.example'), 'utf8');
   for (const key of ['PGHOST=', 'PGPORT=', 'PGDATABASE=', 'PGUSER=', 'PGPASSWORD=', 'APP_TIMEZONE=Asia/Tehran']) {
     assert.ok(envExample.includes(key), `.env.example must define ${key}`);
@@ -164,3 +174,21 @@ assert.match(gitignore, /^!\.env\.example$/m);
   assert.equal(cfg.timezone, 'Asia/Tehran');
   assert.equal(hasExplicitDbCredentials({}), false);
 });
+
+function gitIsIgnored(path) {
+  try {
+    execSync(`git check-ignore -v ${path}`, { stdio: 'pipe', cwd: ROOT });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function gitIsTracked(path) {
+  try {
+    execSync(`git ls-files --error-unmatch ${path}`, { stdio: 'pipe', cwd: ROOT });
+    return true;
+  } catch {
+    return false;
+  }
+}

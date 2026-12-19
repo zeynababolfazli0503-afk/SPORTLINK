@@ -76,6 +76,38 @@ test('Filtering, sorting, and pagination work accurately', () => {
   assert.equal(mobPage.items.length, 6);
 });
 
+test('Price filter boundaries match the API (over_2m is strictly greater)', () => {
+  const base = INITIAL_CLUBS.find((club) => club.priceInfo.hasPrice);
+  assert.ok(base, 'expected at least one priced club');
+
+  const atBoundary = {
+    ...base,
+    id: 'test-price-boundary',
+    name: 'باشگاه آزمایشی مرز قیمت',
+    priceInfo: {
+      ...base.priceInfo,
+      minToman: 2000000,
+      maxToman: 2000000,
+      label: 'مرز',
+    },
+  };
+  const aboveBoundary = {
+    ...base,
+    id: 'test-price-above',
+    name: 'باشگاه آزمایشی بالای قیمت',
+    priceInfo: {
+      ...base.priceInfo,
+      minToman: 2000001,
+      maxToman: 3000000,
+      label: 'بالا',
+    },
+  };
+
+  assert.equal(filterClubs([atBoundary], { priceRange: 'over_2m' }, SPORTS).length, 0);
+  assert.equal(filterClubs([aboveBoundary], { priceRange: 'over_2m' }, SPORTS).length, 1);
+  assert.equal(filterClubs([atBoundary], { priceRange: '1m_2m' }, SPORTS).length, 1);
+});
+
 test('Search suggestions match Mashhad clubs, neighborhoods, and sports', () => {
   const clubMatches = getSearchSuggestions('سجاد', 'clubs', INITIAL_CLUBS, SPORTS);
   assert.ok(clubMatches.some((s) => s.kind === 'club' || s.kind === 'neighborhood'));
@@ -99,13 +131,97 @@ test('CSV cells neutralize spreadsheet formulas and preserve CSV quoting', () =>
   assert.equal(escapeCsvCell('نام "نمونه"'), '"نام ""نمونه"""');
 });
 
-test('Credential login stays unavailable until a backend is connected', () => {
-  const result = loginWithCredentials('user@sportlink.ir', 'any-entered-value');
+test('Credential login validation is synchronous for empty inputs', async () => {
+  const result = await loginWithCredentials('', '');
   assert.equal(result.ok, false);
-  assert.equal(result.field, 'unavailable');
-  // The copy is user-facing (سرویس احراز هویت) instead of the internal term.
-  assert.match(result.message, /سرویس احراز هویت/);
-  assert.match(result.message, /فعال نیست/);
+  assert.equal(result.field, 'identifier');
+  assert.match(result.message, /شماره موبایل یا ایمیل را وارد کنید/);
+});
+
+test('Credential login validation is synchronous for missing password', async () => {
+  const result = await loginWithCredentials('09120000000', '');
+  assert.equal(result.ok, false);
+  assert.equal(result.field, 'password');
+  assert.match(result.message, /رمز عبور را وارد کنید/);
+});
+
+test('Credential login via backend returns error on invalid credentials', async () => {
+  const originalFetch = globalThis.fetch;
+  const originalDocument = globalThis.document;
+
+  // No CSRF cookie initially — forces CSRF fetch
+  globalThis.document = { cookie: '' };
+
+  let csrfCalled = false;
+  globalThis.fetch = async (url) => {
+    if (String(url).includes('/auth/csrf/')) {
+      csrfCalled = true;
+      // Simulate CSRF cookie being set by the response
+      globalThis.document.cookie = 'sportlink_csrftoken=new-csrf-token';
+      return new Response(JSON.stringify({ csrf_cookie_name: 'sportlink_csrftoken' }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    return new Response(JSON.stringify({ detail: 'شماره موبایل/ایمیل یا رمز عبور نادرست است.' }), {
+      status: 401,
+      headers: { 'Content-Type': 'application/json' },
+    });
+  };
+
+  try {
+    const result = await loginWithCredentials('09120000000', 'wrong-password');
+    assert.equal(result.ok, false);
+    assert.equal(result.field, 'unavailable');
+    assert.match(result.message, /ناموفق|نادرست/);
+    assert.equal(csrfCalled, true, 'CSRF endpoint should be called before login');
+  } finally {
+    globalThis.fetch = originalFetch;
+    globalThis.document = originalDocument;
+  }
+});
+
+test('Credential login handles network errors gracefully', async () => {
+  const originalFetch = globalThis.fetch;
+  const originalDocument = globalThis.document;
+
+  globalThis.document = { cookie: 'sportlink_csrftoken=test-csrf-token' };
+  globalThis.fetch = async () => {
+    throw new TypeError('Failed to fetch');
+  };
+
+  try {
+    const result = await loginWithCredentials('09120000000', 'password');
+    assert.equal(result.ok, false);
+    assert.match(result.message, /شبکه/);
+  } finally {
+    globalThis.fetch = originalFetch;
+    globalThis.document = originalDocument;
+  }
+});
+
+test('Credential login fails when CSRF token is unavailable', async () => {
+  const originalFetch = globalThis.fetch;
+  const originalDocument = globalThis.document;
+
+  // No CSRF cookie available
+  globalThis.document = { cookie: '' };
+  globalThis.fetch = async (url) => {
+    if (String(url).includes('/auth/csrf/')) {
+      return new Response(JSON.stringify({}), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    }
+    return new Response(JSON.stringify({}), { status: 200 });
+  };
+
+  try {
+    const result = await loginWithCredentials('09120000000', 'password');
+    assert.equal(result.ok, false);
+    assert.equal(result.field, 'csrf');
+    assert.match(result.message, /امنیتی/);
+  } finally {
+    globalThis.fetch = originalFetch;
+    globalThis.document = originalDocument;
+  }
 });
 
 test('Local user storage strips credential fields and ignores malformed list shapes', () => {
