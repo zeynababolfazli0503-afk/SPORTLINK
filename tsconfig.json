@@ -7,8 +7,9 @@
     "moduleResolution": "bundler",
     "allowJs": true,
     "checkJs": false,
+    "jsx": "react-jsx",
     "noEmit": true
   },
-  "include": ["js/**/*.js", "db/**/*.ts", "vite.config.ts"],
+  "include": ["js/**/*.js", "db/**/*.ts", "src/**/*.ts", "src/**/*.tsx", "vite.config.ts"],
   "exclude": ["dist", "node_modules"]
 }

@@ -1,6 +1,7 @@
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'node:url';
+import react from '@vitejs/plugin-react';
 import { defineConfig } from 'vite';
 
 const projectDir = path.dirname(fileURLToPath(import.meta.url));
@@ -8,6 +9,7 @@ const projectDir = path.dirname(fileURLToPath(import.meta.url));
 function getHtmlInputs() {
   const inputs: Record<string, string> = {
     main: path.resolve(projectDir, 'index.html'),
+    react: path.resolve(projectDir, 'react.html'),
   };
   const pagesDir = path.resolve(projectDir, 'pages');
   if (fs.existsSync(pagesDir)) {
@@ -21,10 +23,34 @@ function getHtmlInputs() {
   return inputs;
 }
 
+function resolveApiProxyTarget(rawValue: string | undefined): string {
+  const candidate = rawValue?.trim() || '';
+  if (!candidate) return '';
+  try {
+    const parsed = new URL(candidate);
+    if (
+      (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') ||
+      !parsed.hostname ||
+      parsed.hostname.endsWith('.invalid')
+    ) {
+      throw new Error('unsupported_target');
+    }
+    return candidate;
+  } catch {
+    console.warn(
+      '[SPORTLINK Vite] Ignoring invalid VITE_API_PROXY_TARGET (expected a full http:// or https:// URL). Falling back to local dev API stub.'
+    );
+    return '';
+  }
+}
+
 export default defineConfig(() => {
+  const apiProxyTarget = resolveApiProxyTarget(process.env.VITE_API_PROXY_TARGET);
+
   return {
     appType: 'mpa',
     plugins: [
+      react(),
       {
         name: 'sportlink-mpa-fallback',
         transformIndexHtml(html) {
@@ -43,6 +69,39 @@ export default defineConfig(() => {
         configureServer(server) {
           server.middlewares.use(async (req, res, next) => {
             const urlPath = (req.url || '/').split('?')[0];
+
+            // When no valid Django backend proxy target is configured, respond cleanly
+            // to auth session/csrf/logout probes so the frontend MVP uses its
+            // built-in LocalStorage demo mode without proxy errors.
+            if (!apiProxyTarget && urlPath.startsWith('/api/')) {
+              res.setHeader('Content-Type', 'application/json; charset=utf-8');
+              res.setHeader('X-Sportlink-Dev-Stub', '1');
+              if (urlPath === '/api/auth/session/' || urlPath === '/api/auth/session') {
+                res.statusCode = 200;
+                res.end(JSON.stringify({ authenticated: false, user: null }));
+                return;
+              }
+              if (urlPath === '/api/auth/csrf/' || urlPath === '/api/auth/csrf') {
+                res.setHeader('Set-Cookie', 'sportlink_csrftoken=dev-local-stub; Path=/; SameSite=Lax');
+                res.statusCode = 200;
+                res.end(JSON.stringify({ ok: true }));
+                return;
+              }
+              if (urlPath === '/api/auth/logout/' || urlPath === '/api/auth/logout') {
+                res.statusCode = 200;
+                res.end(JSON.stringify({ detail: 'خروج با موفقیت انجام شد.' }));
+                return;
+              }
+              res.statusCode = 503;
+              res.end(
+                JSON.stringify({
+                  code: 'backend_unavailable',
+                  detail: 'بک‌اند Django در این محیط متصل نیست. از ورود سریع آزمایشی استفاده کنید.',
+                })
+              );
+              return;
+            }
+
             const sendNotFound = async () => {
               try {
                 const pagePath = path.resolve(projectDir, 'pages/404.html');
@@ -115,11 +174,16 @@ export default defineConfig(() => {
       allowedHosts: true,
       hmr: process.env.DISABLE_HMR !== 'true',
       watch: process.env.DISABLE_HMR === 'true' ? null : {},
-      proxy: {
-        '/api': {
-          target: 'http://localhost:8000',
-        },
-      },
+      ...(apiProxyTarget
+        ? {
+            proxy: {
+              '/api': {
+                target: apiProxyTarget,
+                changeOrigin: true,
+              },
+            },
+          }
+        : {}),
     },
   };
 });

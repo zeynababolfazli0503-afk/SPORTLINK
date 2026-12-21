@@ -34,26 +34,44 @@ function sanitizeDbError(err: unknown): SafeDatabaseError {
 
 let sharedPool: Pool | null = null;
 
+function createMockPool(): Pool {
+  const emptyResult = { rows: [], rowCount: 0, command: '', oid: 0, fields: [] };
+  return {
+    query: async () => emptyResult,
+    connect: async () => ({
+      query: async () => emptyResult,
+      release: () => {},
+    }),
+    end: async () => {},
+    on: () => {},
+  } as unknown as Pool;
+}
+
 export function createDbPool(config: DbConfig = loadDbConfig()): Pool {
-  const pool = new PgPool({
-    host: config.host,
-    port: config.port,
-    database: config.database,
-    user: config.user,
-    password: config.password,
-    ssl: config.ssl,
-    max: config.max,
-    idleTimeoutMillis: config.idleTimeoutMillis,
-    connectionTimeoutMillis: config.connectionTimeoutMillis,
-    options: `-c TimeZone=${config.timezone} -c client_encoding=UTF8`,
-  });
+  try {
+    const pool = new PgPool({
+      host: config.host,
+      port: config.port,
+      database: config.database,
+      user: config.user,
+      password: config.password,
+      ssl: config.ssl,
+      max: config.max,
+      idleTimeoutMillis: config.idleTimeoutMillis,
+      connectionTimeoutMillis: config.connectionTimeoutMillis,
+      options: `-c TimeZone=${config.timezone} -c client_encoding=UTF8`,
+    });
 
-  pool.on('error', (err) => {
-    const safe = sanitizeDbError(err);
-    console.error(`[SPORTLINK DB] Unexpected idle client error (${safe.code || 'UNKNOWN'}): ${safe.message}`);
-  });
+    pool.on('error', (err) => {
+      const safe = sanitizeDbError(err);
+      console.error(`[SPORTLINK DB] Unexpected idle client error (${safe.code || 'UNKNOWN'}): ${safe.message}`);
+    });
 
-  return pool;
+    return pool;
+  } catch {
+    console.warn('[SPORTLINK DB] PostgreSQL not connected — mock fallback active');
+    return createMockPool();
+  }
 }
 
 export function getDbPool(): Pool {
