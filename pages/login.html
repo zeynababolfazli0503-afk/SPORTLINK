@@ -25,9 +25,36 @@
         <div class="container" style="display:flex;justify-content:center;">
           <div class="auth-card">
             <h1 style="font-size:1.5rem;margin-bottom:0.4rem;">ورود به SPORTLINK</h1>
-            <p style="color:var(--text-muted);font-size:0.9rem;margin-bottom:1.5rem;">
-              نسخهٔ نمایشی به سرویس ورود متصل نیست؛ ورود با رمز عبور غیرفعال است.
+            <p style="color:var(--text-muted);font-size:0.9rem;margin-bottom:1.25rem;">
+              با شماره موبایل یا ایمیل و رمز عبور، یا با کد تأیید یک‌بارمصرف وارد حساب خود شوید.
             </p>
+
+            <div
+              role="tablist"
+              aria-label="روش ورود"
+              style="display:grid;grid-template-columns:1fr 1fr;gap:0.5rem;margin-bottom:1.25rem;"
+            >
+              <button
+                type="button"
+                role="tab"
+                id="login-tab-password"
+                class="btn btn-primary btn-sm"
+                aria-selected="true"
+                aria-controls="login-form"
+              >
+                ورود با رمز عبور
+              </button>
+              <button
+                type="button"
+                role="tab"
+                id="login-tab-otp"
+                class="btn btn-secondary btn-sm"
+                aria-selected="false"
+                aria-controls="otp-login-form"
+              >
+                ورود با کد تأیید (OTP)
+              </button>
+            </div>
 
             <div id="session-expired-alert" class="form-alert is-info" hidden style="margin-bottom:1rem;">
               نشست شما به دلیل عدم فعالیت منقضی شده است. لطفاً دوباره وارد شوید.
@@ -68,6 +95,52 @@
               </div>
 
               <button type="submit" class="btn btn-primary" id="login-submit-btn" style="width:100%;">ورود به حساب</button>
+            </form>
+
+            <form id="otp-login-form" class="form-stack" novalidate hidden>
+              <div class="form-group" id="otp-login-step1">
+                <label class="form-label" for="otp-login-mobile">شماره موبایل</label>
+                <input
+                  type="tel"
+                  id="otp-login-mobile"
+                  class="form-control tabular-nums"
+                  autocomplete="tel"
+                  inputmode="numeric"
+                  placeholder="09151234567"
+                />
+                <span class="field-error" id="otp-login-mobile-error"></span>
+              </div>
+
+              <div id="otp-login-step2" class="form-stack" hidden>
+                <p style="margin:0;color:var(--text-muted);font-size:0.875rem;">
+                  کد ۶ رقمی ارسال‌شده به
+                  <strong class="tabular-nums" id="otp-login-target-mobile"></strong>
+                  را وارد کنید.
+                </p>
+                <div class="form-group">
+                  <label class="form-label" for="otp-login-code">کد تأیید ۶ رقمی</label>
+                  <input
+                    type="text"
+                    id="otp-login-code"
+                    class="form-control tabular-nums"
+                    inputmode="numeric"
+                    autocomplete="one-time-code"
+                    maxlength="6"
+                    placeholder="------"
+                    style="text-align:center;letter-spacing:0.4rem;font-size:1.15rem;"
+                  />
+                  <span class="field-error" id="otp-login-code-error"></span>
+                </div>
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:0.5rem;flex-wrap:wrap;">
+                  <button type="button" class="btn btn-ghost btn-sm" id="otp-login-back-btn">تغییر شماره</button>
+                  <button type="button" class="btn btn-secondary btn-sm" id="otp-login-resend-btn">ارسال مجدد کد</button>
+                </div>
+              </div>
+
+              <button type="submit" class="btn btn-primary" id="otp-login-submit-btn" style="width:100%;">دریافت کد تأیید</button>
+              <div style="text-align:center;font-size:0.875rem;">
+                <a href="/pages/register.html" style="color:var(--gray-light);">حساب ندارید؟ ثبت‌نام</a>
+              </div>
             </form>
 
           </div>

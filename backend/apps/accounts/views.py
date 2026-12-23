@@ -36,12 +36,30 @@ from apps.accounts.serializers import (
     RegisterSerializer,
     UserPublicSerializer,
 )
+from apps.accounts.rate_limit import (
+    clear_auth_subject_limit,
+    enforce_auth_rate_limit,
+)
 from apps.accounts.services import (
     AuthServiceError,
     change_user_password,
     register_user_with_otp,
     reset_user_password_with_otp,
 )
+
+
+def _rate_limited_response(retry_after_seconds: int) -> Response:
+    wait = max(1, int(retry_after_seconds))
+    response = Response(
+        {
+            "detail": f"تعداد درخواست‌ها بیش از حد مجاز است. لطفاً {wait} ثانیه دیگر دوباره تلاش کنید.",
+            "code": "rate_limited",
+            "retry_after_seconds": wait,
+        },
+        status=status.HTTP_429_TOO_MANY_REQUESTS,
+    )
+    response["Retry-After"] = str(wait)
+    return response
 
 
 def _bind_session_metadata(request: Request) -> None:
@@ -124,9 +142,18 @@ def login_view(request: Request) -> Response:
     serializer = LoginSerializer(data=request.data)
     serializer.is_valid(raise_exception=True)
 
+    identifier = serializer.validated_data["identifier"]
+    limit = enforce_auth_rate_limit(
+        action="login",
+        ip_address=get_client_ip(request),
+        subject=identifier,
+    )
+    if not limit.allowed:
+        return _rate_limited_response(limit.retry_after_seconds)
+
     user = authenticate(
         request._request,
-        identifier=serializer.validated_data["identifier"],
+        identifier=identifier,
         password=serializer.validated_data["password"],
     )
     if user is None:
@@ -138,6 +165,7 @@ def login_view(request: Request) -> Response:
             status=status.HTTP_401_UNAUTHORIZED,
         )
 
+    clear_auth_subject_limit(action="login", subject=identifier)
     _bind_session_metadata(request)
     login(request._request, user)
     return Response(
@@ -208,6 +236,14 @@ def otp_request_view(request: Request) -> Response:
     serializer.is_valid(raise_exception=True)
     data = serializer.validated_data
 
+    limit = enforce_auth_rate_limit(
+        action="otp_request",
+        ip_address=get_client_ip(request),
+        subject=data["mobile"],
+    )
+    if not limit.allowed:
+        return _rate_limited_response(limit.retry_after_seconds)
+
     try:
         outcome = request_otp(raw_mobile=data["mobile"], purpose=data["purpose"])
     except OtpError as exc:
@@ -242,6 +278,14 @@ def otp_verify_view(request: Request) -> Response:
     serializer.is_valid(raise_exception=True)
     data = serializer.validated_data
 
+    limit = enforce_auth_rate_limit(
+        action="otp_verify",
+        ip_address=get_client_ip(request),
+        subject=data["mobile"],
+    )
+    if not limit.allowed:
+        return _rate_limited_response(limit.retry_after_seconds)
+
     try:
         outcome = verify_otp_and_issue_token(
             raw_mobile=data["mobile"],
@@ -274,6 +318,14 @@ def otp_login_view(request: Request) -> Response:
     serializer = OtpLoginSerializer(data=request.data)
     serializer.is_valid(raise_exception=True)
     data = serializer.validated_data
+
+    limit = enforce_auth_rate_limit(
+        action="otp_login",
+        ip_address=get_client_ip(request),
+        subject=data["mobile"],
+    )
+    if not limit.allowed:
+        return _rate_limited_response(limit.retry_after_seconds)
 
     try:
         with transaction.atomic():
@@ -330,6 +382,14 @@ def password_change_view(request: Request) -> Response:
     serializer.is_valid(raise_exception=True)
     data = serializer.validated_data
 
+    limit = enforce_auth_rate_limit(
+        action="password_change",
+        ip_address=get_client_ip(request),
+        subject=str(request.user.id),
+    )
+    if not limit.allowed:
+        return _rate_limited_response(limit.retry_after_seconds)
+
     try:
         revoked_count = change_user_password(
             user=request.user,
@@ -362,6 +422,14 @@ def password_reset_view(request: Request) -> Response:
     serializer = PasswordResetSerializer(data=request.data)
     serializer.is_valid(raise_exception=True)
     data = serializer.validated_data
+
+    limit = enforce_auth_rate_limit(
+        action="password_reset",
+        ip_address=get_client_ip(request),
+        subject=data["mobile"],
+    )
+    if not limit.allowed:
+        return _rate_limited_response(limit.retry_after_seconds)
 
     try:
         revoked_count = reset_user_password_with_otp(

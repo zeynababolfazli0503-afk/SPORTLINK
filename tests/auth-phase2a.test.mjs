@@ -282,3 +282,107 @@ test('requireAuthOrRedirect redirects only when there is no authenticated user',
     '/pages/login.html?redirect=%2Fpages%2Fprofile.html%3Fnext%3D%2Fx',
   );
 });
+
+test('OTP login helpers send CSRF token, expected payloads, and cache the authenticated user', async () => {
+  const auth = await loadAuth();
+  installStorage();
+  installCsrfCookie();
+
+  const calls = [];
+  globalThis.fetch = async (url, options) => {
+    const target = String(url);
+    const body = options.body ? JSON.parse(options.body) : null;
+    calls.push({ target, body, headers: options.headers });
+
+    if (target.includes('/auth/otp/request/')) {
+      return jsonResponse({ detail: 'کد تأیید ارسال شد', resend_after_seconds: 60 });
+    }
+    if (target.includes('/auth/otp/login/')) {
+      return jsonResponse({ detail: 'ورود موفق', user: API_USER });
+    }
+    return jsonResponse({ detail: 'not found' }, 404);
+  };
+
+  const req = await auth.requestLoginOtp('09151234567');
+  assert.equal(req.ok, true);
+  assert.deepEqual(calls[0].body, { mobile: '09151234567', purpose: 'login' });
+  assert.equal(calls[0].headers['X-CSRFToken'], 'test-csrf-token');
+
+  const loginRes = await auth.loginWithOtp('09151234567', '654321');
+  assert.equal(loginRes.ok, true);
+  assert.equal(loginRes.user.id, 'user-real-1');
+  assert.deepEqual(calls[1].body, { mobile: '09151234567', code: '654321' });
+  assert.equal(calls[1].headers['X-CSRFToken'], 'test-csrf-token');
+  assert.equal(auth.getCurrentUser().id, 'user-real-1');
+});
+
+test('password reset and password change helpers follow the backend contract and propagate 429', async () => {
+  const auth = await loadAuth();
+  const values = installStorage({
+    [KEYS.SESSION]: JSON.stringify({
+      userId: DEMO_USER.id,
+      role: 'user',
+      expiresAt: Date.now() + 60_000,
+    }),
+  });
+  installCsrfCookie();
+
+  const calls = [];
+  globalThis.fetch = async (url, options) => {
+    const target = String(url);
+    const body = options.body ? JSON.parse(options.body) : null;
+    calls.push({ target, body, headers: options.headers });
+
+    if (target.includes('/auth/otp/request/')) {
+      return jsonResponse({ detail: 'در صورت معتبر بودن ارسال می‌شود', resend_after_seconds: 60 });
+    }
+    if (target.includes('/auth/otp/verify/')) {
+      return jsonResponse({ verified: true, verification_token: 'reset.proof.token' });
+    }
+    if (target.includes('/auth/password/reset/')) {
+      return jsonResponse({ detail: 'رمز بازیابی شد', revoked_sessions_count: 2 });
+    }
+    if (target.includes('/auth/password/change/')) {
+      return jsonResponse(
+        {
+          detail: 'تعداد درخواست‌ها بیش از حد مجاز است.',
+          code: 'rate_limited',
+          retry_after_seconds: 120,
+        },
+        429,
+      );
+    }
+    return jsonResponse({ detail: 'not found' }, 404);
+  };
+
+  assert.equal((await auth.requestPasswordResetOtp('09151234567')).ok, true);
+  assert.deepEqual(calls[0].body, { mobile: '09151234567', purpose: 'reset_password' });
+
+  const verified = await auth.verifyPasswordResetOtp('09151234567', '123456');
+  assert.equal(verified.ok, true);
+  assert.equal(verified.data.verification_token, 'reset.proof.token');
+
+  const resetRes = await auth.resetPasswordWithOtp({
+    mobile: '09151234567',
+    verificationToken: 'reset.proof.token',
+    newPassword: 'NewStrongPassword1405!',
+  });
+  assert.equal(resetRes.ok, true);
+  assert.equal(resetRes.revokedSessionsCount, 2);
+  assert.equal(values.has(KEYS.SESSION), false);
+  assert.deepEqual(calls[2].body, {
+    mobile: '09151234567',
+    verification_token: 'reset.proof.token',
+    new_password: 'NewStrongPassword1405!',
+  });
+
+  const changeRes = await auth.changePassword({
+    currentPassword: 'OldPassword1405!',
+    newPassword: 'NewStrongPassword1405!',
+  });
+  assert.equal(changeRes.ok, false);
+  assert.equal(changeRes.status, 429);
+  assert.equal(changeRes.code, 'rate_limited');
+  assert.equal(changeRes.retryAfterSeconds, 120);
+  assert.equal(calls[3].headers['X-CSRFToken'], 'test-csrf-token');
+});

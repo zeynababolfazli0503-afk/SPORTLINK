@@ -7,7 +7,16 @@
 import { startLoadingBar, finishLoadingBar, initNetworkBanner } from './components/ui.js';
 import { renderHeader } from './components/header.js';
 import { renderFooter } from './components/footer.js';
-import { refreshSessionActivity, hasSessionExpired, checkSession } from './auth.js';
+import {
+  refreshSessionActivity,
+  hasSessionExpired,
+  checkSession,
+  isBackendSessionUser,
+} from './auth.js';
+import { syncUserFavorites } from './favorites.js';
+import { syncUserCompare } from './comparison.js';
+import { setServerUnreadCount } from './notifications.js';
+import { fetchUserNotifications } from './api/user.js';
 
 import { initHomePage } from './pages/home.js';
 import { initClubsPage } from './pages/clubs.js';
@@ -77,6 +86,13 @@ function setupSessionActivityWatcher() {
     initNetworkBanner();
     setupSessionActivityWatcher();
     await checkSession();
+    if (isBackendSessionUser()) {
+      await Promise.allSettled([
+        syncUserFavorites(),
+        syncUserCompare(),
+        fetchUserNotifications().then((res) => setServerUnreadCount(res.unreadCount)),
+      ]);
+    }
 
     const pageKey = document.body.dataset.page || 'home';
     const entry = PAGE_CONTROLLERS[pageKey];

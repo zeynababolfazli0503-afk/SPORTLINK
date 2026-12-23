@@ -4,9 +4,13 @@
  * Mobile: Bottom Sheet filters with "اعمال فیلترها", 6 results/batch + "نمایش بیشتر".
  */
 
-import { MASHHAD_NEIGHBORHOODS, CLUB_TYPES, FACILITIES, formatNumberFa } from '../data.js';
-import { getPublishedClubs, getSportsList, saveClubs, getClubs } from '../storage.js';
-import { fetchCatalogAll, resolveCatalogSource } from '../api/catalog.js';
+import { MASHHAD_NEIGHBORHOODS, CLUB_TYPES, FACILITIES, SPORTS, formatNumberFa } from '../data.js';
+import { getPublishedClubs, saveClubs, getClubs } from '../storage.js';
+import {
+  fetchCatalogPage,
+  fetchCatalogReferenceData,
+  resolveCatalogSource,
+} from '../api/catalog.js';
 import {
   filterClubs,
   sortClubs,
@@ -24,19 +28,28 @@ import { getCompareIds, clearCompare } from '../comparison.js';
 import { escapeHtml } from '../components/ui.js';
 
 const USE_API_CLUBS = import.meta.env.VITE_USE_API_CLUBS === 'true';
-const API_PAGE_SIZE = 50;
 
 export function initClubsPage() {
-  const sports = getSportsList();
+  let sports = SPORTS;
+  let neighborhoods = MASHHAD_NEIGHBORHOODS;
+  let clubTypes = CLUB_TYPES;
+  let facilitiesList = FACILITIES;
+
   const apiMode = USE_API_CLUBS;
   let apiClubs = [];
+  let apiTotal = 0;
+  let apiTotalPages = 0;
+  let apiPage = 1;
+  let apiMobilePage = 1;
   let apiLoaded = false;
   let apiError = null;
   let apiLoading = false;
+  let apiLoadingMore = false;
   let apiFailed = false;
   let apiRequestSeq = 0;
   let apiInFlight = null;
   let lastApiSignature = '';
+  let lastIsMobile = null;
 
   const state = {
     query: getQueryParam('q', ''),
@@ -93,7 +106,7 @@ export function initClubsPage() {
       <label class="form-label" for="${prefix}-neighborhood">محله (مشهد)</label>
       <select id="${prefix}-neighborhood" class="form-select js-f-neighborhood">
         <option value="">همه محله‌ها</option>
-        ${MASHHAD_NEIGHBORHOODS.map((h) => `<option value="${escapeHtml(h)}" ${draftState.neighborhood === h ? 'selected' : ''}>${escapeHtml(h)}</option>`).join('')}
+        ${neighborhoods.map((h) => `<option value="${escapeHtml(h)}" ${draftState.neighborhood === h ? 'selected' : ''}>${escapeHtml(h)}</option>`).join('')}
       </select>
     </div>
 
@@ -109,7 +122,7 @@ export function initClubsPage() {
       <label class="form-label" for="${prefix}-type">نوع مجموعه</label>
       <select id="${prefix}-type" class="form-select js-f-type">
         <option value="">همه انواع</option>
-        ${CLUB_TYPES.map((t) => `<option value="${escapeHtml(t)}" ${draftState.type === t ? 'selected' : ''}>${escapeHtml(t)}</option>`).join('')}
+        ${clubTypes.map((t) => `<option value="${escapeHtml(t)}" ${draftState.type === t ? 'selected' : ''}>${escapeHtml(t)}</option>`).join('')}
       </select>
     </div>
 
@@ -123,14 +136,16 @@ export function initClubsPage() {
     <div class="form-group">
       <span class="form-label">امکانات مجموعه</span>
       <div style="display:flex;flex-direction:column;gap:0.5rem;">
-        ${FACILITIES.map(
-          (fac) => `
+        ${facilitiesList
+          .map(
+            (fac) => `
             <label class="check-item">
               <input type="checkbox" class="js-f-fac" value="${escapeHtml(fac.id)}" ${draftState.facilities.includes(fac.id) ? 'checked' : ''} />
               <span>${escapeHtml(fac.name)}</span>
             </label>
           `
-        ).join('')}
+          )
+          .join('')}
       </div>
     </div>
   `;
@@ -317,7 +332,7 @@ export function initClubsPage() {
       chips.push({ key: 'priceRange', label: `قیمت: ${pr ? pr.label : state.priceRange}` });
     }
     state.facilities.forEach((fId) => {
-      const fac = FACILITIES.find((f) => f.id === fId);
+      const fac = facilitiesList.find((f) => f.id === fId);
       chips.push({ key: `fac:${fId}`, label: `امکانات: ${fac ? fac.name : fId}` });
     });
 
@@ -366,6 +381,7 @@ export function initClubsPage() {
   }
 
   function getApiSignature() {
+    const mobile = isMobileViewport();
     return JSON.stringify([
       state.query,
       state.neighborhood,
@@ -374,6 +390,8 @@ export function initClubsPage() {
       state.priceRange,
       state.facilities,
       state.sortBy,
+      mobile ? 'mobile' : 'desktop',
+      mobile ? 1 : state.page,
     ]);
   }
 
@@ -404,28 +422,62 @@ export function initClubsPage() {
         <h3>بارگذاری اطلاعات از سرور ممکن نشد</h3>
         <p>${escapeHtml(message)}</p>
         <p>داده‌های LocalStorage نمایش داده می‌شوند.</p>
-        <button type="button" class="btn btn-primary" id="api-retry-btn">تحقیق دوباره</button>
+        <button type="button" class="btn btn-primary" id="api-retry-btn">تلاش دوباره</button>
       </div>
     `;
     document.getElementById('api-retry-btn')?.addEventListener('click', retryApiLoad);
   }
 
-  async function loadApiClubs() {
+  async function loadReferenceFilters() {
     if (!apiMode) return;
+    try {
+      const ref = await fetchCatalogReferenceData({ retries: 1 });
+      if (Array.isArray(ref.sports) && ref.sports.length > 0) sports = ref.sports;
+      if (Array.isArray(ref.neighborhoods) && ref.neighborhoods.length > 0) {
+        neighborhoods = ref.neighborhoods.map((n) => n.name);
+      }
+      if (Array.isArray(ref.clubTypes) && ref.clubTypes.length > 0) {
+        clubTypes = ref.clubTypes.map((t) => t.name);
+      }
+      if (Array.isArray(ref.facilities) && ref.facilities.length > 0) {
+        facilitiesList = ref.facilities;
+      }
+      renderDesktopFilters();
+      renderActiveFilters();
+    } catch {
+      // Keep read-only defaults from data.js when reference API is unavailable
+    }
+  }
+
+  async function loadApiClubs({ append = false } = {}) {
+    if (!apiMode) return;
+
+    const mobile = isMobileViewport();
+    lastIsMobile = mobile;
+
+    if (append && (!mobile || apiLoading || apiLoadingMore)) return;
 
     if (apiInFlight) apiInFlight.abort();
 
     const controller = new AbortController();
     apiInFlight = controller;
     const sequence = ++apiRequestSeq;
-    apiLoading = true;
-    apiError = null;
-    lastApiSignature = getApiSignature();
-    setApiStatus('loading');
-    renderResults();
+    const targetPage = mobile ? (append ? apiMobilePage + 1 : 1) : state.page;
+    const targetPageSize = mobile ? MOBILE_PAGE_SIZE : DESKTOP_PAGE_SIZE;
+
+    if (append) {
+      apiLoadingMore = true;
+      if (mobileMoreBtn) mobileMoreBtn.disabled = true;
+    } else {
+      apiLoading = true;
+      apiError = null;
+      lastApiSignature = getApiSignature();
+      setApiStatus('loading');
+      renderResults();
+    }
 
     try {
-      const result = await fetchCatalogAll(
+      const result = await fetchCatalogPage(
         {
           query: state.query,
           neighborhood: state.neighborhood,
@@ -436,15 +488,33 @@ export function initClubsPage() {
           sortBy: state.sortBy,
         },
         {
+          page: targetPage,
+          pageSize: targetPageSize,
           signal: controller.signal,
           retries: 1,
-          pageSize: API_PAGE_SIZE,
         }
       );
 
       if (sequence !== apiRequestSeq) return;
 
-      apiClubs = result.clubs;
+      if (append && mobile) {
+        const seen = new Set(apiClubs.map((c) => c.apiId || c.id));
+        const nextItems = result.clubs.filter((c) => {
+          const key = c.apiId || c.id;
+          if (seen.has(key)) return false;
+          seen.add(key);
+          return true;
+        });
+        apiClubs = [...apiClubs, ...nextItems];
+        apiMobilePage = result.page;
+      } else {
+        apiClubs = result.clubs;
+        apiMobilePage = result.page;
+      }
+
+      apiTotal = result.total;
+      apiTotalPages = result.totalPages;
+      apiPage = result.page;
       apiLoaded = true;
       apiError = null;
       apiFailed = false;
@@ -453,14 +523,22 @@ export function initClubsPage() {
     } catch (error) {
       if (error?.name === 'AbortError' || sequence !== apiRequestSeq) return;
 
-      apiError = error;
-      apiClubs = [];
-      apiLoaded = false;
-      apiFailed = true;
-      lastApiSignature = getApiSignature();
-      setApiStatus('error', error);
+      if (!append) {
+        apiError = error;
+        apiClubs = [];
+        apiTotal = 0;
+        apiTotalPages = 0;
+        apiLoaded = false;
+        apiFailed = true;
+        lastApiSignature = getApiSignature();
+        setApiStatus('error', error);
+      }
     } finally {
-      if (sequence === apiRequestSeq) apiLoading = false;
+      if (sequence === apiRequestSeq) {
+        apiLoading = false;
+        apiLoadingMore = false;
+      }
+      if (mobileMoreBtn) mobileMoreBtn.disabled = false;
       if (apiInFlight === controller) apiInFlight = null;
     }
 
@@ -502,7 +580,7 @@ export function initClubsPage() {
       apiLoaded,
       apiError,
       apiClubs,
-      localClubs: getPublishedClubs(),
+      localClubs: apiMode && apiLoaded ? [] : getPublishedClubs(),
     });
 
     if (resolved.source === 'loading') {
@@ -524,11 +602,14 @@ export function initClubsPage() {
       return;
     }
 
-    const filtered = filterClubs(resolved.clubs, state, sports);
-    const sorted = apiMode && apiLoaded ? filtered : sortClubs(filtered, state.sortBy, state.query);
+    const usingServerPagination = resolved.source === 'api';
+    const sorted = usingServerPagination
+      ? resolved.clubs
+      : sortClubs(filterClubs(resolved.clubs, state, sports), state.sortBy, state.query);
+    const totalCount = usingServerPagination ? apiTotal : sorted.length;
 
     if (resultsCountEl) {
-      resultsCountEl.textContent = `${formatNumberFa(sorted.length)} مجموعه ورزشی یافت شد`;
+      resultsCountEl.textContent = `${formatNumberFa(totalCount)} مجموعه ورزشی یافت شد`;
     }
 
     renderActiveFilters();
@@ -536,7 +617,7 @@ export function initClubsPage() {
 
     if (!resultsGrid) return;
 
-    if (sorted.length === 0) {
+    if (totalCount === 0 || sorted.length === 0) {
       resultsGrid.className = '';
       resultsGrid.innerHTML = `
         <div class="state-box">
@@ -558,17 +639,29 @@ export function initClubsPage() {
     resultsGrid.className = 'grid-3';
 
     if (isMobileViewport()) {
-      const visible = sorted.slice(0, state.mobileLoadedCount);
+      const visible = usingServerPagination
+        ? sorted
+        : sorted.slice(0, state.mobileLoadedCount);
       resultsGrid.innerHTML = visible.map(createClubCardHtml).join('');
       if (paginationEl) paginationEl.innerHTML = '';
       if (mobileMoreWrap && mobileMoreBtn) {
-        const hasMore = visible.length < sorted.length;
+        const remaining = Math.max(0, totalCount - visible.length);
+        const hasMore = usingServerPagination
+          ? apiMobilePage < apiTotalPages && remaining > 0
+          : remaining > 0;
         mobileMoreWrap.hidden = !hasMore;
-        mobileMoreBtn.textContent = `نمایش بیشتر (${formatNumberFa(sorted.length - visible.length)} باقی‌مانده)`;
+        mobileMoreBtn.textContent = `نمایش بیشتر (${formatNumberFa(remaining)} باقی‌مانده)`;
       }
     } else {
       if (mobileMoreWrap) mobileMoreWrap.hidden = true;
-      const paged = paginateItems(sorted, state.page, DESKTOP_PAGE_SIZE);
+      const paged = usingServerPagination
+        ? {
+            items: sorted,
+            page: apiPage,
+            totalPages: apiTotalPages,
+            total: apiTotal,
+          }
+        : paginateItems(sorted, state.page, DESKTOP_PAGE_SIZE);
       resultsGrid.innerHTML = paged.items.map(createClubCardHtml).join('');
       renderDesktopPagination(paged);
     }
@@ -606,17 +699,27 @@ export function initClubsPage() {
   }
 
   mobileMoreBtn?.addEventListener('click', () => {
+    if (apiMode && apiLoaded) {
+      loadApiClubs({ append: true });
+      return;
+    }
     state.mobileLoadedCount += MOBILE_PAGE_SIZE;
     renderResults();
   });
 
   window.addEventListener('resize', () => {
+    const mobile = isMobileViewport();
+    if (apiMode && lastIsMobile !== null && mobile !== lastIsMobile && !apiFailed) {
+      loadApiClubs();
+      return;
+    }
     renderResults();
   });
 
   renderDesktopFilters();
 
   if (apiMode) {
+    loadReferenceFilters();
     loadApiClubs();
   } else {
     renderResults();

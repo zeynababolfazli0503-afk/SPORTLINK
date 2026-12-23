@@ -114,6 +114,7 @@ export default defineConfig(() => {
                 next(error);
               }
             };
+            const pagesDir = path.resolve(projectDir, 'pages');
             if (
               urlPath !== '/' &&
               !urlPath.startsWith('/@') &&
@@ -126,16 +127,17 @@ export default defineConfig(() => {
               !urlPath.startsWith('/api/') &&
               !path.extname(urlPath)
             ) {
-              const candidate = path.resolve(projectDir, 'pages', `${urlPath.replace(/^\/+/, '')}.html`);
-              if (fs.existsSync(candidate)) {
-                req.url = `/pages/${urlPath.replace(/^\/+/, '')}.html`;
+              const relPage = `${urlPath.replace(/^\/+/, '')}.html`;
+              const candidate = path.resolve(pagesDir, relPage);
+              if (candidate.startsWith(pagesDir + path.sep) && fs.existsSync(candidate)) {
+                req.url = `/pages/${relPage}`;
               } else {
                 await sendNotFound();
                 return;
               }
             } else if (urlPath.startsWith('/pages/') && urlPath.endsWith('.html')) {
               const target = path.resolve(projectDir, urlPath.slice(1));
-              if (!fs.existsSync(target)) {
+              if (!target.startsWith(pagesDir + path.sep) || !fs.existsSync(target)) {
                 await sendNotFound();
                 return;
               }

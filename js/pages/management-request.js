@@ -1,26 +1,29 @@
 /**
- * SPORTLINK — Club Management & Registration Request Page Controller
+ * SPORTLINK — Club Management Request Page Controller
+ * Connects club management requests to GET/POST /api/user/management-requests/.
  */
 
-import { getCurrentUser } from '../auth.js';
+import { getCurrentUser, isBackendSessionUser } from '../auth.js';
+import { getManagementRequests, getPublishedClubs } from '../storage.js';
+import { resolveClubDirectory } from '../api/resolver.js';
+import { fetchCatalogReferenceData } from '../api/catalog.js';
 import {
-  getManagementRequests,
-  getPublishedClubs,
-} from '../storage.js';
+  createUserManagementRequest,
+  fetchUserManagementRequests,
+} from '../api/user.js';
 import { MASHHAD_NEIGHBORHOODS, CLUB_TYPES } from '../data.js';
 import { validateRequiredText, validateIranianMobile } from '../validation.js';
 import { requireAuthOrRedirect } from '../router.js';
-import { escapeHtml, showToast } from '../components/ui.js';
+import { escapeHtml, showToast, setButtonLoading } from '../components/ui.js';
 
-export function initManagementRequestPage() {
+export async function initManagementRequestPage() {
   const user = getCurrentUser();
   if (!user) {
-    // Request status and applicant details are private — never render them for guests.
     requireAuthOrRedirect();
     return;
   }
 
-  const clubs = getPublishedClubs();
+  const backendMode = isBackendSessionUser();
 
   const firstEl = document.getElementById('mr-first-name');
   const lastEl = document.getElementById('mr-last-name');
@@ -30,44 +33,55 @@ export function initManagementRequestPage() {
   const formEl = document.getElementById('management-request-form');
   const submitBtn = document.getElementById('mr-submit-btn');
   const listEl = document.getElementById('mr-requests-list');
+  const statusEl = document.getElementById('management-demo-status');
 
-  // New club registration form toggle
   const newClubForm = document.getElementById('new-club-register-form');
   const ncNeighborhood = document.getElementById('nc-neighborhood');
   const ncType = document.getElementById('nc-type');
 
-  if (user) {
-    if (firstEl) firstEl.value = user.firstName || '';
-    if (lastEl) lastEl.value = user.lastName || '';
-    if (mobileEl) mobileEl.value = user.mobile || '';
-  }
+  if (firstEl) firstEl.value = user.firstName || '';
+  if (lastEl) lastEl.value = user.lastName || '';
+  if (mobileEl) mobileEl.value = user.mobile || '';
+
+  const [{ clubs }, refData] = await Promise.all([
+    resolveClubDirectory({ localClubs: backendMode ? [] : getPublishedClubs() }),
+    backendMode ? fetchCatalogReferenceData().catch(() => null) : Promise.resolve(null),
+  ]);
 
   if (clubSelectEl) {
     clubSelectEl.innerHTML = `
       <option value="">انتخاب از باشگاه‌های موجود مشهد (یا نام را پایین بنویسید)</option>
-      ${clubs.map((c) => `<option value="${escapeHtml(c.id)}">${escapeHtml(c.name)} — ${escapeHtml(c.neighborhood)}</option>`).join('')}
+      ${clubs
+        .map((c) => {
+          const val = backendMode ? (c.apiId || c.id) : c.id;
+          return `<option value="${escapeHtml(val)}">${escapeHtml(c.name)} — ${escapeHtml(c.neighborhood)}</option>`;
+        })
+        .join('')}
     `;
     clubSelectEl.addEventListener('change', () => {
-      const selected = clubs.find((c) => c.id === clubSelectEl.value);
+      const selected = clubs.find((c) => (backendMode ? (c.apiId || c.id) : c.id) === clubSelectEl.value);
       if (selected && clubNameEl) {
         clubNameEl.value = selected.name;
       }
     });
   }
 
+  const neighborhoodNames = refData?.neighborhoods?.length
+    ? refData.neighborhoods.map((n) => n.name)
+    : MASHHAD_NEIGHBORHOODS;
+  const clubTypeNames = refData?.clubTypes?.length
+    ? refData.clubTypes.map((t) => t.name)
+    : CLUB_TYPES;
+
   if (ncNeighborhood) {
-    ncNeighborhood.innerHTML = MASHHAD_NEIGHBORHOODS.map((h) => `<option value="${escapeHtml(h)}">${escapeHtml(h)}</option>`).join('');
+    ncNeighborhood.innerHTML = neighborhoodNames.map((h) => `<option value="${escapeHtml(h)}">${escapeHtml(h)}</option>`).join('');
   }
   if (ncType) {
-    ncType.innerHTML = CLUB_TYPES.map((t) => `<option value="${escapeHtml(t)}">${escapeHtml(t)}</option>`).join('');
+    ncType.innerHTML = clubTypeNames.map((t) => `<option value="${escapeHtml(t)}">${escapeHtml(t)}</option>`).join('');
   }
 
-  const renderRequests = () => {
+  const paintRequests = (relevant) => {
     if (!listEl) return;
-    const all = getManagementRequests();
-    // Only records owned by the signed-in user. No guest/sample fallback.
-    const relevant = all.filter((r) => r.userId === user.id);
-
     if (relevant.length === 0) {
       listEl.innerHTML = `
         <div class="state-box">
@@ -113,12 +127,40 @@ export function initManagementRequestPage() {
       .join('');
   };
 
-  formEl?.addEventListener('submit', (e) => {
+  const renderRequests = async () => {
+    if (!listEl) return;
+    if (!backendMode) {
+      const relevant = getManagementRequests().filter((r) => r.userId === user.id);
+      paintRequests(relevant);
+      return;
+    }
+
+    listEl.innerHTML = '<div class="state-box"><p>در حال بارگذاری درخواست‌های شما...</p></div>';
+    try {
+      const relevant = await fetchUserManagementRequests();
+      paintRequests(relevant);
+    } catch (err) {
+      listEl.innerHTML = `
+        <div class="state-box" role="alert">
+          <h3>دریافت درخواست‌ها ممکن نشد</h3>
+          <p>${escapeHtml(err?.message || 'خطا در ارتباط با سرور.')}</p>
+          <button type="button" class="btn btn-primary btn-sm" id="mr-retry-btn">تلاش دوباره</button>
+        </div>
+      `;
+      document.getElementById('mr-retry-btn')?.addEventListener('click', () => void renderRequests());
+    }
+  };
+
+  let submitting = false;
+  formEl?.addEventListener('submit', async (e) => {
     e.preventDefault();
+    if (submitting) return;
+    if (statusEl) statusEl.hidden = true;
+
     const fn = validateRequiredText(firstEl?.value, 'نام', 2, 50);
     const ln = validateRequiredText(lastEl?.value, 'نام خانوادگی', 2, 50);
     const mob = validateIranianMobile(mobileEl?.value);
-    const cn = validateRequiredText(clubNameEl?.value, 'نام باشگاه', 2, 100);
+    const cn = validateRequiredText(clubNameEl?.value, 'نام باشگاه', 2, 120);
 
     document.getElementById('mr-first-error').textContent = fn.valid ? '' : fn.message;
     document.getElementById('mr-last-error').textContent = ln.valid ? '' : ln.message;
@@ -127,21 +169,49 @@ export function initManagementRequestPage() {
 
     if (!fn.valid || !ln.valid || !mob.valid || !cn.valid) return;
 
-    const statusEl = document.getElementById('management-demo-status');
-    if (statusEl) {
-      statusEl.textContent = 'اطلاعات فرم معتبر است، اما درخواست ارسال یا ذخیره نشد؛ اتصال بک‌اند لازم است.';
-      statusEl.hidden = false;
+    if (!backendMode) {
+      if (statusEl) {
+        statusEl.className = 'form-alert is-info';
+        statusEl.textContent = 'در حالت آزمایشی درخواست مدیریت روی سرور ثبت نمی‌شود.';
+        statusEl.hidden = false;
+      }
+      return;
     }
-    formEl?.reset();
-    if (user) {
+
+    submitting = true;
+    setButtonLoading(submitBtn, true, 'در حال ثبت درخواست...');
+    try {
+      const res = await createUserManagementRequest({
+        clubId: clubSelectEl?.value || null,
+        firstName: fn.normalized,
+        lastName: ln.normalized,
+        mobile: mob.normalized,
+        clubName: cn.normalized,
+      });
+      formEl.reset();
       if (firstEl) firstEl.value = user.firstName || '';
       if (lastEl) lastEl.value = user.lastName || '';
       if (mobileEl) mobileEl.value = user.mobile || '';
+      if (statusEl) {
+        statusEl.className = 'form-alert is-success';
+        statusEl.textContent = res.detail;
+        statusEl.hidden = false;
+      }
+      showToast({ type: 'success', message: 'درخواست مدیریت باشگاه با موفقیت ثبت شد.' });
+      void renderRequests();
+    } catch (err) {
+      if (statusEl) {
+        statusEl.className = `form-alert ${err?.status === 0 ? 'is-info' : 'is-error'}`;
+        statusEl.textContent = err?.message || 'ثبت درخواست مدیریت ممکن نشد.';
+        statusEl.hidden = false;
+      }
+    } finally {
+      submitting = false;
+      setButtonLoading(submitBtn, false);
     }
-    showToast({ type: 'info', message: 'درخواست ارسال نشد؛ سرویس مدیریت باشگاه هنوز متصل نیست.' });
   });
 
-  // New Club Registration Request (creates pending club—NOT shown in public directory until approved)
+  // New Club Registration Request awaits the admin review & club onboarding phase
   newClubForm?.addEventListener('submit', (e) => {
     e.preventDefault();
     const ncName = document.getElementById('nc-name');
@@ -161,14 +231,14 @@ export function initManagementRequestPage() {
 
     if (!vName.valid || !vAddr.valid || !vPhone.valid || !vDesc.valid) return;
 
-    const statusEl = document.getElementById('new-club-demo-status');
-    if (statusEl) {
-      statusEl.textContent = 'اطلاعات فرم معتبر است، اما درخواست ارسال یا ذخیره نشد؛ اتصال بک‌اند لازم است.';
-      statusEl.hidden = false;
+    const newClubStatusEl = document.getElementById('new-club-demo-status');
+    if (newClubStatusEl) {
+      newClubStatusEl.className = 'form-alert is-info';
+      newClubStatusEl.textContent = 'اطلاعات معتبر است؛ ثبت مجموعه جدید در مرحله پنل مدیریت و بررسی باشگاه‌ها متصل خواهد شد.';
+      newClubStatusEl.hidden = false;
     }
-    newClubForm.reset();
-    showToast({ type: 'info', message: 'درخواست ارسال نشد؛ سرویس ثبت مجموعه هنوز متصل نیست.' });
+    showToast({ type: 'info', message: 'سرویس ثبت مجموعه جدید در مرحله بعدی متصل می‌شود.' });
   });
 
-  renderRequests();
+  void renderRequests();
 }

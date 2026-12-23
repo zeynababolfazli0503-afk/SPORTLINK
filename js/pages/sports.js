@@ -2,15 +2,20 @@
  * SPORTLINK — Sports Directory Page Controller (7 Categories, 35 Sports)
  */
 
-import { CATEGORIES, formatNumberFa } from '../data.js';
-import { getSportsList, getPublishedClubs } from '../storage.js';
+import { CATEGORIES, SPORTS, formatNumberFa } from '../data.js';
+import { getPublishedClubs } from '../storage.js';
+import { fetchCatalogCategories, fetchCatalogSports } from '../api/catalog.js';
 import { isSportFavorite, toggleSportFavorite } from '../favorites.js';
 import { getQueryParam, updateQueryParams } from '../router.js';
 import { escapeHtml, showToast } from '../components/ui.js';
 
+const USE_API_CLUBS = import.meta.env?.VITE_USE_API_CLUBS === 'true';
+
 export function initSportsPage() {
-  const sports = getSportsList();
-  const clubs = getPublishedClubs();
+  let categories = CATEGORIES;
+  let sports = SPORTS;
+  let localClubs = USE_API_CLUBS ? [] : getPublishedClubs();
+  let usingApi = false;
 
   let selectedCategory = getQueryParam('category', 'all');
   let searchQuery = getQueryParam('q', '');
@@ -19,15 +24,46 @@ export function initSportsPage() {
   const searchInput = document.getElementById('sports-search-input');
   const gridContainer = document.getElementById('sports-directory-content');
 
+  const statusEl = document.createElement('div');
+  statusEl.id = 'sports-api-status';
+  statusEl.hidden = true;
+  if (gridContainer?.parentElement) {
+    gridContainer.parentElement.insertBefore(statusEl, gridContainer);
+  }
+
   if (searchInput) searchInput.value = searchQuery;
+
+  const setStatus = (mode, message = '') => {
+    if (mode === 'ready') {
+      statusEl.hidden = true;
+      statusEl.innerHTML = '';
+      return;
+    }
+    statusEl.hidden = false;
+    statusEl.setAttribute('role', mode === 'error' ? 'alert' : 'status');
+    if (mode === 'loading') {
+      statusEl.innerHTML = '<div style="padding:0.75rem 1rem;margin-bottom:1rem;border:1px solid var(--border);border-radius:var(--radius);background:var(--card);color:var(--muted);">در حال بارگذاری رشته‌های ورزشی...</div>';
+      return;
+    }
+    statusEl.innerHTML = `
+      <div class="state-box" style="margin-bottom:1.5rem;">
+        <h3>بارگذاری اطلاعات از سرور ممکن نشد</h3>
+        <p>${escapeHtml(message || 'داده‌های محلی نمایش داده می‌شوند.')}</p>
+        <button type="button" class="btn btn-primary btn-sm" id="sports-retry-btn">تلاش دوباره</button>
+      </div>
+    `;
+    document.getElementById('sports-retry-btn')?.addEventListener('click', loadFromApi);
+  };
 
   const renderTabs = () => {
     if (!tabsEl) return;
     const allTab = `<button type="button" class="segmented-btn ${selectedCategory === 'all' ? 'is-active' : ''}" data-cat="all">همه دسته‌ها (${formatNumberFa(sports.length)})</button>`;
-    const catTabs = CATEGORIES.map(
-      (cat) =>
-        `<button type="button" class="segmented-btn ${selectedCategory === cat.id ? 'is-active' : ''}" data-cat="${cat.id}">${escapeHtml(cat.name)}</button>`
-    ).join('');
+    const catTabs = categories
+      .map(
+        (cat) =>
+          `<button type="button" class="segmented-btn ${selectedCategory === cat.id ? 'is-active' : ''}" data-cat="${escapeHtml(cat.id)}">${escapeHtml(cat.name)}</button>`
+      )
+      .join('');
     tabsEl.innerHTML = allTab + catTabs;
 
     tabsEl.querySelectorAll('.segmented-btn').forEach((btn) => {
@@ -43,7 +79,7 @@ export function initSportsPage() {
   const renderCategoriesAndSports = () => {
     if (!gridContainer) return;
     const q = searchQuery.trim().toLowerCase();
-    const targetCats = selectedCategory === 'all' ? CATEGORIES : CATEGORIES.filter((c) => c.id === selectedCategory);
+    const targetCats = selectedCategory === 'all' ? categories : categories.filter((c) => c.id === selectedCategory);
 
     let totalShown = 0;
     const htmlBlocks = targetCats
@@ -65,7 +101,9 @@ export function initSportsPage() {
             <div class="grid-3">
               ${catSports
                 .map((sp) => {
-                  const clubCount = clubs.filter((c) => (c.sports || []).includes(sp.id)).length;
+                  const clubCount = usingApi
+                    ? Number(sp.clubsCount) || 0
+                    : localClubs.filter((c) => (c.sports || []).includes(sp.id)).length;
                   const isFav = isSportFavorite(sp.id);
                   return `
                     <article class="club-card">
@@ -115,7 +153,7 @@ export function initSportsPage() {
         <div class="state-box" style="margin-block:2rem;">
           <h3>نتیجه‌ای یافت نشد.</h3>
           <p>رشته ورزشی مطابق با عبارت جست‌وجوشده پیدا نشد.</p>
-          <button type="button" class="btn btn-primary" id="sports-reset-btn">نمایش همه ۳۵ رشته</button>
+          <button type="button" class="btn btn-primary" id="sports-reset-btn">نمایش همه رشته‌ها</button>
         </div>
       `;
       document.getElementById('sports-reset-btn')?.addEventListener('click', () => {
@@ -146,12 +184,38 @@ export function initSportsPage() {
     });
   };
 
+  async function loadFromApi() {
+    setStatus('loading');
+    try {
+      const [apiCats, apiSports] = await Promise.all([
+        fetchCatalogCategories({ retries: 1 }),
+        fetchCatalogSports({}, { retries: 1 }),
+      ]);
+      categories = apiCats;
+      sports = apiSports;
+      usingApi = true;
+      setStatus('ready');
+    } catch (error) {
+      categories = CATEGORIES;
+      sports = SPORTS;
+      localClubs = getPublishedClubs();
+      usingApi = false;
+      setStatus('error', error?.message);
+    }
+    renderTabs();
+    renderCategoriesAndSports();
+  }
+
   searchInput?.addEventListener('input', () => {
     searchQuery = searchInput.value;
     updateQueryParams({ category: selectedCategory === 'all' ? '' : selectedCategory, q: searchQuery });
     renderCategoriesAndSports();
   });
 
-  renderTabs();
-  renderCategoriesAndSports();
+  if (USE_API_CLUBS) {
+    loadFromApi();
+  } else {
+    renderTabs();
+    renderCategoriesAndSports();
+  }
 }

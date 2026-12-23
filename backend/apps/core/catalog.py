@@ -567,3 +567,324 @@ def fetch_clubs(query: CatalogQuery) -> tuple[int, list[dict[str, Any]]]:
             for row in cursor.fetchall()
         ]
         return total, rows
+
+
+def _resolve_city_filter(city: str | None, *, alias: str = "ci") -> tuple[str, Any]:
+    clean_city = (city or "").strip() or DEFAULT_CITY_SLUG
+    if len(clean_city) > MAX_REFERENCE_LENGTH:
+        raise InvalidQueryParameter("city", f"must be at most {MAX_REFERENCE_LENGTH} characters")
+    if _is_small_int(clean_city):
+        return f"{alias}.id = %s", _small_int(clean_city, "city")
+    return f"{alias}.slug = %s", clean_city
+
+
+def _categories_sql() -> str:
+    return """
+        SELECT
+          sc.id,
+          sc.name,
+          sc.slug,
+          sc.description,
+          sc.image_url,
+          sc.display_order,
+          COUNT(s.id) AS sports_count
+        FROM sports_categories sc
+        LEFT JOIN sports s
+          ON s.category_id = sc.id AND s.is_active = TRUE
+        WHERE sc.is_active = TRUE
+        GROUP BY sc.id, sc.name, sc.slug, sc.description, sc.image_url, sc.display_order
+        ORDER BY sc.display_order ASC, sc.name ASC, sc.id ASC
+    """.strip()
+
+
+def serialize_category(row: Mapping[str, Any]) -> dict[str, Any]:
+    return {
+        "id": row["id"],
+        "name": row["name"],
+        "slug": row["slug"],
+        "description": row["description"] or "",
+        "image_url": row["image_url"] or "",
+        "display_order": int(row["display_order"] or 0),
+        "sports_count": int(row["sports_count"] or 0),
+    }
+
+
+def fetch_sports_categories() -> list[dict[str, Any]]:
+    """Return active sports categories ordered by display_order with active sports count."""
+    with connection.cursor() as cursor:
+        cursor.execute(_categories_sql())
+        columns = [column[0] for column in cursor.description]
+        return [
+            serialize_category(dict(zip(columns, row)))
+            for row in cursor.fetchall()
+        ]
+
+
+def _build_sports_query(
+    *,
+    category: str | None = None,
+    q: str | None = None,
+    city: str | None = None,
+) -> tuple[str, tuple[Any, ...]]:
+    city_clause, city_param = _resolve_city_filter(city, alias="ci")
+
+    clauses: list[str] = ["s.is_active = TRUE", "sc.is_active = TRUE"]
+    where_params: list[Any] = []
+
+    clean_category = (category or "").strip() or None
+    if clean_category is not None:
+        if len(clean_category) > 50:
+            raise InvalidQueryParameter("category", "must be at most 50 characters")
+        clauses.append("(sc.id = %s OR sc.slug = %s)")
+        where_params.extend([clean_category, clean_category])
+
+    clean_q = (q or "").strip()
+    if clean_q:
+        if len(clean_q) > MAX_Q_LENGTH:
+            raise InvalidQueryParameter("q", f"must be at most {MAX_Q_LENGTH} characters")
+        pattern = f"%{_escape_like(clean_q)}%"
+        clauses.append(
+            "(s.name ILIKE %s ESCAPE '\\' OR s.short_summary ILIKE %s ESCAPE '\\')"
+        )
+        where_params.extend([pattern, pattern])
+
+    sql = f"""
+        SELECT
+          s.id,
+          s.category_id,
+          sc.name AS category_name,
+          sc.slug AS category_slug,
+          sc.description AS category_description,
+          s.name,
+          s.short_summary,
+          s.description,
+          s.image_url,
+          COALESCE(cc.clubs_count, 0) AS clubs_count
+        FROM sports s
+        JOIN sports_categories sc ON sc.id = s.category_id
+        LEFT JOIN (
+          SELECT cs.sport_id, COUNT(DISTINCT c.id) AS clubs_count
+          FROM club_sports cs
+          JOIN clubs c ON c.id = cs.club_id
+          JOIN cities ci ON ci.id = c.city_id
+          WHERE c.status = 'published' AND c.deleted_at IS NULL AND {city_clause}
+          GROUP BY cs.sport_id
+        ) cc ON cc.sport_id = s.id
+        WHERE {" AND ".join(clauses)}
+        ORDER BY sc.display_order ASC, s.name ASC, s.id ASC
+    """.strip()
+    return sql, tuple([city_param, *where_params])
+
+
+def serialize_sport(row: Mapping[str, Any]) -> dict[str, Any]:
+    return {
+        "id": row["id"],
+        "category_id": row["category_id"],
+        "category_name": row["category_name"],
+        "category_slug": row["category_slug"],
+        "category_description": row["category_description"] or "",
+        "name": row["name"],
+        "short_summary": row["short_summary"] or "",
+        "description": row["description"] or "",
+        "image_url": row["image_url"] or "",
+        "clubs_count": int(row["clubs_count"] or 0),
+    }
+
+
+def fetch_sports(
+    *,
+    category: str | None = None,
+    q: str | None = None,
+    city: str | None = None,
+) -> list[dict[str, Any]]:
+    """Return active sports optionally filtered by category and search query."""
+    sql, params = _build_sports_query(category=category, q=q, city=city)
+    with connection.cursor() as cursor:
+        cursor.execute(sql, params)
+        columns = [column[0] for column in cursor.description]
+        return [
+            serialize_sport(dict(zip(columns, row)))
+            for row in cursor.fetchall()
+        ]
+
+
+def _build_sport_detail_query(
+    identifier: str,
+    *,
+    city: str | None = None,
+) -> tuple[str, tuple[Any, ...]]:
+    clean = (identifier or "").strip()
+    if not clean:
+        raise InvalidIdentifier("identifier", "identifier is required")
+    if len(clean) > 64:
+        raise InvalidIdentifier("identifier", "must be at most 64 characters")
+
+    city_clause, city_param = _resolve_city_filter(city, alias="ci")
+    sql = f"""
+        SELECT
+          s.id,
+          s.category_id,
+          sc.name AS category_name,
+          sc.slug AS category_slug,
+          sc.description AS category_description,
+          s.name,
+          s.short_summary,
+          s.description,
+          s.image_url,
+          COALESCE(cc.clubs_count, 0) AS clubs_count
+        FROM sports s
+        JOIN sports_categories sc ON sc.id = s.category_id
+        LEFT JOIN (
+          SELECT cs.sport_id, COUNT(DISTINCT c.id) AS clubs_count
+          FROM club_sports cs
+          JOIN clubs c ON c.id = cs.club_id
+          JOIN cities ci ON ci.id = c.city_id
+          WHERE c.status = 'published' AND c.deleted_at IS NULL AND {city_clause}
+          GROUP BY cs.sport_id
+        ) cc ON cc.sport_id = s.id
+        WHERE s.is_active = TRUE AND sc.is_active = TRUE AND (s.id = %s OR s.name = %s)
+        ORDER BY s.id ASC
+        LIMIT 1
+    """.strip()
+    return sql, (city_param, clean, clean)
+
+
+def fetch_sport(identifier: str, *, city: str | None = None) -> dict[str, Any] | None:
+    """Return one active sport by id or name with published clubs count."""
+    sql, params = _build_sport_detail_query(identifier, city=city)
+    with connection.cursor() as cursor:
+        cursor.execute(sql, params)
+        row = cursor.fetchone()
+        if row is None:
+            return None
+        columns = [column[0] for column in cursor.description]
+        return serialize_sport(dict(zip(columns, row)))
+
+
+def _facilities_sql() -> str:
+    return """
+        SELECT
+          f.id,
+          f.name,
+          f.is_standard,
+          f.display_order
+        FROM facilities f
+        WHERE f.is_active = TRUE
+        ORDER BY f.display_order ASC, f.name ASC, f.id ASC
+    """.strip()
+
+
+def serialize_facility(row: Mapping[str, Any]) -> dict[str, Any]:
+    return {
+        "id": row["id"],
+        "name": row["name"],
+        "is_standard": bool(row["is_standard"]),
+        "display_order": int(row["display_order"] or 0),
+    }
+
+
+def fetch_facilities() -> list[dict[str, Any]]:
+    """Return active facilities ordered by display_order."""
+    with connection.cursor() as cursor:
+        cursor.execute(_facilities_sql())
+        columns = [column[0] for column in cursor.description]
+        return [
+            serialize_facility(dict(zip(columns, row)))
+            for row in cursor.fetchall()
+        ]
+
+
+def _build_neighborhoods_query(city: str | None = None) -> tuple[str, tuple[Any, ...]]:
+    city_clause, city_param = _resolve_city_filter(city, alias="ci")
+    sql = f"""
+        SELECT
+          n.id,
+          n.city_id,
+          ci.slug AS city_slug,
+          ci.name AS city_name,
+          n.name,
+          n.slug,
+          n.display_order,
+          COUNT(c.id) AS clubs_count
+        FROM neighborhoods n
+        JOIN cities ci ON ci.id = n.city_id
+        LEFT JOIN clubs c
+          ON c.city_id = n.city_id
+          AND c.neighborhood_id = n.id
+          AND c.status = 'published'
+          AND c.deleted_at IS NULL
+        WHERE n.is_active = TRUE AND ci.is_active = TRUE AND {city_clause}
+        GROUP BY n.id, n.city_id, ci.slug, ci.name, n.name, n.slug, n.display_order
+        ORDER BY n.display_order ASC, n.name ASC, n.id ASC
+    """.strip()
+    return sql, (city_param,)
+
+
+def serialize_neighborhood(row: Mapping[str, Any]) -> dict[str, Any]:
+    return {
+        "id": int(row["id"]),
+        "city_id": int(row["city_id"]),
+        "city_slug": row["city_slug"],
+        "city_name": row["city_name"],
+        "name": row["name"],
+        "slug": row["slug"],
+        "display_order": int(row["display_order"] or 0),
+        "clubs_count": int(row["clubs_count"] or 0),
+    }
+
+
+def fetch_neighborhoods(*, city: str | None = None) -> list[dict[str, Any]]:
+    """Return active neighborhoods for a city with published club counts."""
+    sql, params = _build_neighborhoods_query(city=city)
+    with connection.cursor() as cursor:
+        cursor.execute(sql, params)
+        columns = [column[0] for column in cursor.description]
+        return [
+            serialize_neighborhood(dict(zip(columns, row)))
+            for row in cursor.fetchall()
+        ]
+
+
+def _build_club_types_query(city: str | None = None) -> tuple[str, tuple[Any, ...]]:
+    city_clause, city_param = _resolve_city_filter(city, alias="ci")
+    sql = f"""
+        SELECT
+          ct.id,
+          ct.name,
+          ct.slug,
+          ct.display_order,
+          COALESCE(cc.clubs_count, 0) AS clubs_count
+        FROM club_types ct
+        LEFT JOIN (
+          SELECT c.club_type_id, COUNT(c.id) AS clubs_count
+          FROM clubs c
+          JOIN cities ci ON ci.id = c.city_id
+          WHERE c.status = 'published' AND c.deleted_at IS NULL AND {city_clause}
+          GROUP BY c.club_type_id
+        ) cc ON cc.club_type_id = ct.id
+        WHERE ct.is_active = TRUE
+        ORDER BY ct.display_order ASC, ct.name ASC, ct.id ASC
+    """.strip()
+    return sql, (city_param,)
+
+
+def serialize_club_type(row: Mapping[str, Any]) -> dict[str, Any]:
+    return {
+        "id": int(row["id"]),
+        "name": row["name"],
+        "slug": row["slug"],
+        "display_order": int(row["display_order"] or 0),
+        "clubs_count": int(row["clubs_count"] or 0),
+    }
+
+
+def fetch_club_types(*, city: str | None = None) -> list[dict[str, Any]]:
+    """Return active club types with published club counts for the selected city."""
+    sql, params = _build_club_types_query(city=city)
+    with connection.cursor() as cursor:
+        cursor.execute(sql, params)
+        columns = [column[0] for column in cursor.description]
+        return [
+            serialize_club_type(dict(zip(columns, row)))
+            for row in cursor.fetchall()
+        ]

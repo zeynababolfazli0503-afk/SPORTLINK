@@ -13,8 +13,8 @@
 import { getSportById, getFacilityById, getClubOpenStatus, formatNumberFa } from '../data.js';
 import { getClubs, saveClubs } from '../storage.js';
 import { getQueryParam } from '../router.js';
-import { isClubFavorite, toggleClubFavorite } from '../favorites.js';
-import { isInCompare, toggleCompareClub } from '../comparison.js';
+import { isClubFavorite, toggleClubFavoriteAsync } from '../favorites.js';
+import { isInCompare, toggleCompareClubAsync } from '../comparison.js';
 import { escapeHtml, openModal, showToast } from '../components/ui.js';
 import { fetchApiClub } from '../api/catalog.js';
 
@@ -61,7 +61,7 @@ function renderError(root, message, onRetry = null) {
         <p>${escapeHtml(message)}</p>
         ${
           onRetry
-            ? '<button type="button" class="btn btn-primary" id="detail-retry-btn">تحقیق دوباره</button>'
+            ? '<button type="button" class="btn btn-primary" id="detail-retry-btn">تلاش دوباره</button>'
             : ''
         }
         <a href="/pages/clubs.html" class="btn btn-ghost">بازگشت به دایرکتوری باشگاه‌ها</a>
@@ -134,7 +134,7 @@ function renderClub(root, club, { analytics = 'local', warning = '', onRetry = n
               <p style="margin-bottom:0.75rem;">${escapeHtml(warning)}</p>
               ${
                 onRetry
-                  ? '<button type="button" class="btn btn-primary btn-sm" id="detail-api-retry-btn">تحقیق دوباره</button>'
+                  ? '<button type="button" class="btn btn-primary btn-sm" id="detail-api-retry-btn">تلاش دوباره</button>'
                   : ''
               }
             </div>
@@ -399,36 +399,52 @@ function renderClub(root, club, { analytics = 'local', warning = '', onRetry = n
 
   // Fav & Compare on detail
   const favBtn = document.getElementById('detail-fav-btn');
-  favBtn?.addEventListener('click', () => {
-    const res = toggleClubFavorite(club.id);
-    favBtn.classList.toggle('btn-primary', res.added);
-    favBtn.classList.toggle('btn-secondary', !res.added);
-    favBtn.setAttribute('aria-pressed', String(res.added));
-    favBtn.textContent = res.added ? 'در علاقه‌مندی‌ها' : 'افزودن به علاقه‌مندی‌ها';
-    showToast({
-      type: 'success',
-      message: res.added ? 'به علاقه‌مندی‌ها اضافه شد.' : 'از علاقه‌مندی‌ها حذف شد.',
-    });
+  favBtn?.addEventListener('click', async () => {
+    if (favBtn.disabled) return;
+    favBtn.disabled = true;
+    try {
+      const res = await toggleClubFavoriteAsync(club.id);
+      favBtn.classList.toggle('btn-primary', res.added);
+      favBtn.classList.toggle('btn-secondary', !res.added);
+      favBtn.setAttribute('aria-pressed', String(res.added));
+      favBtn.textContent = res.added ? 'در علاقه‌مندی‌ها' : 'افزودن به علاقه‌مندی‌ها';
+      showToast({
+        type: 'success',
+        message: res.added ? 'به علاقه‌مندی‌ها اضافه شد.' : 'از علاقه‌مندی‌ها حذف شد.',
+      });
+    } catch (error) {
+      showToast({ type: 'error', message: error?.message || 'به‌روزرسانی علاقه‌مندی ممکن نشد.' });
+    } finally {
+      favBtn.disabled = false;
+    }
   });
 
   const cmpBtn = document.getElementById('detail-cmp-btn');
-  cmpBtn?.addEventListener('click', () => {
-    const res = toggleCompareClub(club.id);
-    if (res.status === 'limit_reached') {
-      showToast({
-        type: 'warning',
-        message: res.message,
-        actionLabel: 'مشاهده مقایسه',
-        onAction: () => { window.location.href = '/pages/compare.html'; },
-      });
-      return;
+  cmpBtn?.addEventListener('click', async () => {
+    if (cmpBtn.disabled) return;
+    cmpBtn.disabled = true;
+    try {
+      const res = await toggleCompareClubAsync(club.id);
+      if (res.status === 'limit_reached') {
+        showToast({
+          type: 'warning',
+          message: res.message,
+          actionLabel: 'مشاهده مقایسه',
+          onAction: () => { window.location.href = '/pages/compare.html'; },
+        });
+        return;
+      }
+      const added = res.status === 'added';
+      cmpBtn.classList.toggle('btn-primary', added);
+      cmpBtn.classList.toggle('btn-secondary', !added);
+      cmpBtn.setAttribute('aria-pressed', String(added));
+      cmpBtn.textContent = added ? 'انتخاب‌شده برای مقایسه' : 'افزودن به مقایسه';
+      showToast({ type: 'info', message: res.message });
+    } catch (error) {
+      showToast({ type: 'error', message: error?.message || 'به‌روزرسانی مقایسه ممکن نشد.' });
+    } finally {
+      cmpBtn.disabled = false;
     }
-    const added = res.status === 'added';
-    cmpBtn.classList.toggle('btn-primary', added);
-    cmpBtn.classList.toggle('btn-secondary', !added);
-    cmpBtn.setAttribute('aria-pressed', String(added));
-    cmpBtn.textContent = added ? 'انتخاب‌شده برای مقایسه' : 'افزودن به مقایسه';
-    showToast({ type: 'info', message: res.message });
   });
 }
 

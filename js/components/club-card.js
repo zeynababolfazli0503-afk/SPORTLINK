@@ -5,8 +5,8 @@
  */
 
 import { getSportById, getFacilityById, getClubOpenStatus } from '../data.js';
-import { isClubFavorite, toggleClubFavorite } from '../favorites.js';
-import { isInCompare, toggleCompareClub } from '../comparison.js';
+import { isClubFavorite, toggleClubFavoriteAsync } from '../favorites.js';
+import { isInCompare, toggleCompareClubAsync } from '../comparison.js';
 import { escapeHtml, showToast } from './ui.js';
 
 export function createClubCardHtml(club) {
@@ -111,47 +111,69 @@ export function bindClubCardActions(rootEl, onStateChange) {
   if (!rootEl) return;
 
   rootEl.querySelectorAll('.js-fav-club-btn').forEach((btn) => {
-    btn.addEventListener('click', () => {
+    btn.addEventListener('click', async () => {
+      if (btn.disabled) return;
+      btn.disabled = true;
       const clubId = btn.dataset.clubId;
-      const res = toggleClubFavorite(clubId);
-      btn.classList.toggle('is-active', res.added);
-      btn.setAttribute('aria-pressed', String(res.added));
-      const svg = btn.querySelector('svg');
-      if (svg) svg.setAttribute('fill', res.added ? 'currentColor' : 'none');
-      showToast({
-        type: 'success',
-        message: res.added ? 'باشگاه به علاقه‌مندی‌ها اضافه شد.' : 'باشگاه از علاقه‌مندی‌ها حذف شد.',
-      });
-      if (onStateChange) onStateChange('favorite', res);
+      try {
+        const res = await toggleClubFavoriteAsync(clubId);
+        btn.classList.toggle('is-active', res.added);
+        btn.setAttribute('aria-pressed', String(res.added));
+        const svg = btn.querySelector('svg');
+        if (svg) svg.setAttribute('fill', res.added ? 'currentColor' : 'none');
+        showToast({
+          type: 'success',
+          message: res.added ? 'باشگاه به علاقه‌مندی‌ها اضافه شد.' : 'باشگاه از علاقه‌مندی‌ها حذف شد.',
+        });
+        if (onStateChange) onStateChange('favorite', res);
+      } catch (error) {
+        showToast({
+          type: 'error',
+          message: error?.message || 'به‌روزرسانی علاقه‌مندی ممکن نشد.',
+        });
+      } finally {
+        btn.disabled = false;
+      }
     });
   });
 
   rootEl.querySelectorAll('.js-cmp-club-btn').forEach((btn) => {
-    btn.addEventListener('click', () => {
+    btn.addEventListener('click', async () => {
+      if (btn.disabled) return;
+      btn.disabled = true;
       const clubId = btn.dataset.clubId;
-      const res = toggleCompareClub(clubId);
-      if (res.status === 'limit_reached') {
+      try {
+        const res = await toggleCompareClubAsync(clubId);
+        if (res.status === 'limit_reached') {
+          showToast({
+            type: 'warning',
+            message: res.message,
+            actionLabel: 'صفحه مقایسه',
+            onAction: () => {
+              window.location.href = '/pages/compare.html';
+            },
+          });
+          return;
+        }
+        const added = res.status === 'added';
+        btn.classList.toggle('is-active', added);
+        btn.setAttribute('aria-pressed', String(added));
+        btn.closest('.club-card')?.classList.toggle('is-compared', added);
         showToast({
-          type: 'warning',
+          type: 'info',
           message: res.message,
-          actionLabel: 'صفحه مقایسه',
-          onAction: () => {
-            window.location.href = '/pages/compare.html';
-          },
+          actionLabel: res.ids.length >= 2 ? 'مقایسه دو باشگاه' : undefined,
+          onAction: res.ids.length >= 2 ? () => { window.location.href = '/pages/compare.html'; } : undefined,
         });
-        return;
+        if (onStateChange) onStateChange('compare', res);
+      } catch (error) {
+        showToast({
+          type: 'error',
+          message: error?.message || 'به‌روزرسانی فهرست مقایسه ممکن نشد.',
+        });
+      } finally {
+        btn.disabled = false;
       }
-      const added = res.status === 'added';
-      btn.classList.toggle('is-active', added);
-      btn.setAttribute('aria-pressed', String(added));
-      btn.closest('.club-card')?.classList.toggle('is-compared', added);
-      showToast({
-        type: 'info',
-        message: res.message,
-        actionLabel: res.ids.length >= 2 ? 'مقایسه دو باشگاه' : undefined,
-        onAction: res.ids.length >= 2 ? () => { window.location.href = '/pages/compare.html'; } : undefined,
-      });
-      if (onStateChange) onStateChange('compare', res);
     });
   });
 }

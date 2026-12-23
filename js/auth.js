@@ -88,11 +88,14 @@ async function authRequest(path, body, { method = 'POST' } = {}) {
 }
 
 function authErrorResult(error) {
+  const retryAfterRaw = error?.detail?.retry_after_seconds;
+  const retryAfterSeconds = Number.isFinite(Number(retryAfterRaw)) ? Number(retryAfterRaw) : null;
   return {
     ok: false,
     message: error?.message || 'درخواست ناموفق بود.',
     code: error?.code,
     status: error?.status,
+    ...(retryAfterSeconds !== null ? { retryAfterSeconds } : {}),
   };
 }
 
@@ -101,6 +104,23 @@ function authErrorResult(error) {
 let cachedUser = null;
 let sessionChecked = false;
 let sessionPromise = null;
+let cachedUserIsBackend = false;
+
+export function setCachedUser(apiUser) {
+  if (!apiUser) {
+    cachedUser = null;
+    cachedUserIsBackend = false;
+    return null;
+  }
+  cachedUser = normalizeApiUser(apiUser);
+  cachedUserIsBackend = true;
+  sessionChecked = true;
+  return cachedUser;
+}
+
+export function isBackendSessionUser() {
+  return Boolean(cachedUser && cachedUserIsBackend);
+}
 
 /**
  * Ensures CSRF cookie exists before a POST. If missing, fetches it from
@@ -167,6 +187,7 @@ export async function checkSession({ force = false } = {}) {
 
         const data = await res.json();
         cachedUser = data.authenticated && data.user ? normalizeApiUser(data.user) : null;
+        cachedUserIsBackend = Boolean(cachedUser);
         sessionChecked = true;
         return cachedUser;
       } catch (error) {
@@ -181,6 +202,7 @@ export async function checkSession({ force = false } = {}) {
     // Unknown state (network/server error): allow a later retry instead of
     // permanently caching the user as logged out.
     cachedUser = null;
+    cachedUserIsBackend = false;
     sessionChecked = false;
     return null;
   })();
@@ -286,6 +308,7 @@ export async function loginWithCredentials(identifierRaw, passwordRaw) {
 
     if (res.ok && data.user) {
       cachedUser = normalizeApiUser(data.user);
+      cachedUserIsBackend = true;
       sessionChecked = true;
       // Clear any stale demo LocalStorage session so real user takes precedence
       saveSession(null);
@@ -325,6 +348,7 @@ export function loginAsDemoAccount(userId) {
     expiresAt: now + getTimeoutMs(),
   });
   cachedUser = match;
+  cachedUserIsBackend = false;
   sessionChecked = true;
   return { ok: true, user: match };
 }
@@ -358,6 +382,7 @@ export async function logoutUser() {
   }
 
   cachedUser = null;
+  cachedUserIsBackend = false;
   saveSession(null);
 
   if (!failure) {
@@ -426,6 +451,7 @@ export function registerDemoUser({ firstName, lastName, email, mobile }) {
     expiresAt: now + getTimeoutMs(),
   });
   cachedUser = user;
+  cachedUserIsBackend = false;
   sessionChecked = true;
   return { ok: true, user };
 }
@@ -477,9 +503,98 @@ export async function registerWithOtp({
 
     const user = normalizeApiUser(data.user);
     cachedUser = user;
+    cachedUserIsBackend = true;
     sessionChecked = true;
     saveSession(null);
     return { ok: true, user };
+  } catch (error) {
+    return authErrorResult(error);
+  }
+}
+
+export async function requestLoginOtp(mobile) {
+  try {
+    const data = await authRequest(`${API_BASE}/auth/otp/request/`, { mobile, purpose: 'login' });
+    return { ok: true, data };
+  } catch (error) {
+    return authErrorResult(error);
+  }
+}
+
+export async function loginWithOtp(mobile, code) {
+  try {
+    const data = await authRequest(`${API_BASE}/auth/otp/login/`, { mobile, code });
+    if (!data?.user) {
+      return { ok: false, message: 'پاسخ نامعتبر از سرور دریافت شد.', code: 'invalid_response' };
+    }
+    const user = normalizeApiUser(data.user);
+    cachedUser = user;
+    cachedUserIsBackend = true;
+    sessionChecked = true;
+    saveSession(null);
+    return { ok: true, user };
+  } catch (error) {
+    return authErrorResult(error);
+  }
+}
+
+export async function requestPasswordResetOtp(mobile) {
+  try {
+    const data = await authRequest(`${API_BASE}/auth/otp/request/`, {
+      mobile,
+      purpose: 'reset_password',
+    });
+    return { ok: true, data };
+  } catch (error) {
+    return authErrorResult(error);
+  }
+}
+
+export async function verifyPasswordResetOtp(mobile, code) {
+  try {
+    const data = await authRequest(`${API_BASE}/auth/otp/verify/`, {
+      mobile,
+      purpose: 'reset_password',
+      code,
+    });
+    return { ok: true, data };
+  } catch (error) {
+    return authErrorResult(error);
+  }
+}
+
+export async function resetPasswordWithOtp({ mobile, verificationToken, newPassword }) {
+  try {
+    const data = await authRequest(`${API_BASE}/auth/password/reset/`, {
+      mobile,
+      verification_token: verificationToken,
+      new_password: newPassword,
+    });
+    cachedUser = null;
+    cachedUserIsBackend = false;
+    sessionChecked = true;
+    saveSession(null);
+    return {
+      ok: true,
+      message: data?.detail || 'رمز عبور با موفقیت بازیابی شد.',
+      revokedSessionsCount: Number(data?.revoked_sessions_count) || 0,
+    };
+  } catch (error) {
+    return authErrorResult(error);
+  }
+}
+
+export async function changePassword({ currentPassword, newPassword }) {
+  try {
+    const data = await authRequest(`${API_BASE}/auth/password/change/`, {
+      current_password: currentPassword,
+      new_password: newPassword,
+    });
+    return {
+      ok: true,
+      message: data?.detail || 'رمز عبور با موفقیت تغییر یافت.',
+      revokedSessionsCount: Number(data?.revoked_sessions_count) || 0,
+    };
   } catch (error) {
     return authErrorResult(error);
   }

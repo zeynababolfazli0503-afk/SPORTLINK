@@ -1,23 +1,22 @@
 /**
  * SPORTLINK — Report Club Issue Page Controller
- * Requires logged-in user. Categories, description, evidence attachment,
- * status tracking ("ثبت‌شده", "در حال بررسی", "نیازمند اطلاعات بیشتر", "رسیدگی‌شده", "ردشده"),
- * and admin reply display.
+ * Connects signed-in users to GET/POST /api/user/reports/.
  */
 
-import { getCurrentUser } from '../auth.js';
+import { getCurrentUser, isBackendSessionUser } from '../auth.js';
 import { getReports, getPublishedClubs } from '../storage.js';
+import { createUserReport, fetchUserReports } from '../api/user.js';
 import { resolveClubDirectory, findClubInDirectory } from '../api/resolver.js';
 import { validateRequiredText } from '../validation.js';
 import { getQueryParam, requireAuthOrRedirect } from '../router.js';
 import { escapeHtml, showToast, setButtonLoading } from '../components/ui.js';
 
 const REPORT_CATEGORIES = [
-  'اطلاعات نادرست',
-  'شماره تماس نامعتبر',
-  'تعطیلی یا فعالیت نداشتن باشگاه',
-  'تخلف',
-  'سایر موارد',
+  { key: 'invalid_info', label: 'اطلاعات نادرست' },
+  { key: 'invalid_phone', label: 'شماره تماس نامعتبر' },
+  { key: 'closed_club', label: 'تعطیلی یا فعالیت نداشتن باشگاه' },
+  { key: 'violation', label: 'تخلف' },
+  { key: 'other', label: 'سایر موارد' },
 ];
 
 export async function initReportPage() {
@@ -27,15 +26,16 @@ export async function initReportPage() {
     return;
   }
 
+  const backendMode = isBackendSessionUser();
   const initialClubId = getQueryParam('clubId', '');
   const { clubs, error, apiAvailable } = await resolveClubDirectory({
-    localClubs: getPublishedClubs(),
+    localClubs: backendMode ? [] : getPublishedClubs(),
   });
 
-  let preselectedId = initialClubId;
+  let preselectedId = '';
   if (initialClubId) {
     const found = findClubInDirectory(clubs, initialClubId);
-    if (found) preselectedId = found.id;
+    preselectedId = found ? (backendMode ? (found.apiId || found.id) : found.id) : initialClubId;
   }
 
   let selectableClubs = clubs;
@@ -47,10 +47,10 @@ export async function initReportPage() {
   }
 
   const warning =
-    error && !apiAvailable
+    error && !apiAvailable && !backendMode
       ? 'اتصال به API ممکن نشد؛ از باشگاه‌های محلی استفاده می‌شود.'
       : initialClubId && !findClubInDirectory(clubs, initialClubId)
-        ? 'باشگاه انتخاب‌شده در دسترس نیست.'
+        ? 'باشگاه انتخاب‌شده در فهرست باشگاه‌های منتشرشده یافت نشد.'
         : '';
 
   const clubSelect = document.getElementById('rep-club-select');
@@ -61,6 +61,7 @@ export async function initReportPage() {
   const listEl = document.getElementById('my-reports-list');
   const evidenceInput = document.getElementById('rep-evidence');
   const evidenceHint = document.getElementById('rep-evidence-hint');
+  const statusEl = document.getElementById('report-demo-status');
 
   if (warning && clubSelect) {
     const alert = document.createElement('div');
@@ -70,34 +71,34 @@ export async function initReportPage() {
     clubSelect.insertAdjacentElement('afterend', alert);
   }
 
-  // The attachment input has no backend in the MVP; at least give real feedback
-  // instead of silently accepting a file that is never used.
   evidenceInput?.addEventListener('change', () => {
     if (!evidenceHint) return;
     const name = evidenceInput.files?.[0]?.name || '';
     evidenceHint.textContent = name
-      ? `فایل انتخاب‌شده: ${name} — در نسخه نمایشی بارگذاری نمی‌شود.`
-      : 'هیچ فایلی انتخاب نشده است؛ در نسخه نمایشی فایل بارگذاری نمی‌شود.';
+      ? `فایل «${name}» فعلاً آپلود نمی‌شود؛ زیرساخت ذخیره‌سازی امن فایل (Object Storage) هنوز پیکربندی نشده است.`
+      : 'در حال حاضر پیوست فایل پس از پیکربندی ذخیره‌سازی امن فایل فعال خواهد شد.';
   });
 
   if (clubSelect) {
     clubSelect.innerHTML = `
       <option value="">انتخاب باشگاه...</option>
       ${selectableClubs
-        .map((c) => `<option value="${escapeHtml(c.id)}" ${c.id === preselectedId ? 'selected' : ''}>${escapeHtml(c.name)} (${escapeHtml(c.neighborhood)})</option>`)
+        .map((c) => {
+          const val = backendMode ? (c.apiId || c.id) : c.id;
+          return `<option value="${escapeHtml(val)}" ${val === preselectedId ? 'selected' : ''}>${escapeHtml(c.name)} (${escapeHtml(c.neighborhood)})</option>`;
+        })
         .join('')}
     `;
   }
 
   if (categorySelect) {
-    categorySelect.innerHTML = REPORT_CATEGORIES.map((cat) => `<option value="${escapeHtml(cat)}">${escapeHtml(cat)}</option>`).join('');
+    categorySelect.innerHTML = REPORT_CATEGORIES.map(
+      (cat) => `<option value="${escapeHtml(cat.key)}">${escapeHtml(cat.label)}</option>`
+    ).join('');
   }
 
-  const renderMyReports = () => {
+  const paintReports = (mine) => {
     if (!listEl) return;
-    const all = getReports();
-    const mine = all.filter((r) => r.userId === user.id || user.role === 'super_admin');
-
     if (mine.length === 0) {
       listEl.innerHTML = `
         <div class="state-box">
@@ -136,9 +137,38 @@ export async function initReportPage() {
       .join('');
   };
 
-  formEl?.addEventListener('submit', (e) => {
+  const renderMyReports = async () => {
+    if (!listEl) return;
+    if (!backendMode) {
+      const mine = getReports().filter((r) => r.userId === user.id || user.role === 'super_admin');
+      paintReports(mine);
+      return;
+    }
+
+    listEl.innerHTML = '<div class="state-box"><p>در حال بارگذاری گزارش‌های شما...</p></div>';
+    try {
+      const mine = await fetchUserReports();
+      paintReports(mine);
+    } catch (err) {
+      listEl.innerHTML = `
+        <div class="state-box" role="alert">
+          <h3>دریافت گزارش‌ها ممکن نشد</h3>
+          <p>${escapeHtml(err?.message || 'خطا در ارتباط با سرور.')}</p>
+          <button type="button" class="btn btn-primary btn-sm" id="rep-retry-btn">تلاش دوباره</button>
+        </div>
+      `;
+      document.getElementById('rep-retry-btn')?.addEventListener('click', () => void renderMyReports());
+    }
+  };
+
+  let submitting = false;
+  formEl?.addEventListener('submit', async (e) => {
     e.preventDefault();
+    if (submitting) return;
+    if (statusEl) statusEl.hidden = true;
+
     const clubId = clubSelect?.value || '';
+    const category = categorySelect?.value || 'other';
     const vDesc = validateRequiredText(descEl?.value, 'توضیحات گزارش', 10, 800);
 
     document.getElementById('rep-club-error').textContent = clubId ? '' : 'لطفاً باشگاه موردنظر را انتخاب کنید.';
@@ -146,18 +176,42 @@ export async function initReportPage() {
 
     if (!clubId || !vDesc.valid) return;
 
-    setButtonLoading(submitBtn, true, 'در حال بررسی...');
-    window.setTimeout(() => {
-      setButtonLoading(submitBtn, false);
-      formEl.reset();
-      const statusEl = document.getElementById('report-demo-status');
+    if (!backendMode) {
       if (statusEl) {
-        statusEl.textContent = 'گزارش از نظر ظاهری بررسی شد؛ ارسال یا ذخیره نشد چون سرویس گزارش متصل نیست.';
+        statusEl.className = 'form-alert is-info';
+        statusEl.textContent = 'در حالت آزمایشی گزارش روی سرور ثبت نمی‌شود.';
         statusEl.hidden = false;
       }
-      showToast({ type: 'info', message: 'گزارش ارسال نشد؛ اتصال بک‌اند لازم است.' });
-    }, 350);
+      return;
+    }
+
+    submitting = true;
+    setButtonLoading(submitBtn, true, 'در حال ثبت گزارش...');
+    try {
+      const res = await createUserReport({
+        clubId,
+        category,
+        description: vDesc.normalized,
+      });
+      formEl.reset();
+      if (statusEl) {
+        statusEl.className = 'form-alert is-success';
+        statusEl.textContent = res.detail;
+        statusEl.hidden = false;
+      }
+      showToast({ type: 'success', message: 'گزارش شما با موفقیت ثبت شد.' });
+      void renderMyReports();
+    } catch (err) {
+      if (statusEl) {
+        statusEl.className = `form-alert ${err?.status === 0 ? 'is-info' : 'is-error'}`;
+        statusEl.textContent = err?.message || 'ثبت گزارش ممکن نشد.';
+        statusEl.hidden = false;
+      }
+    } finally {
+      submitting = false;
+      setButtonLoading(submitBtn, false);
+    }
   });
 
-  renderMyReports();
+  void renderMyReports();
 }

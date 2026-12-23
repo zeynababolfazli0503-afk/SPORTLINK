@@ -13,7 +13,13 @@ from apps.core.catalog import (
     InvalidIdentifier,
     InvalidQueryParameter,
     fetch_club,
+    fetch_club_types,
     fetch_clubs,
+    fetch_facilities,
+    fetch_neighborhoods,
+    fetch_sport,
+    fetch_sports,
+    fetch_sports_categories,
     parse_catalog_query,
 )
 
@@ -86,6 +92,112 @@ def catalog_club_detail(request: Request, identifier: str) -> Response:
         )
 
     return Response(club)
+
+
+@api_view(["GET"])
+@permission_classes([AllowAny])
+def catalog_category_list(request: Request) -> Response:
+    """Return active sports categories ordered by display_order."""
+    results = fetch_sports_categories()
+    return Response({"count": len(results), "results": results})
+
+
+@api_view(["GET"])
+@permission_classes([AllowAny])
+def catalog_sport_list(request: Request) -> Response:
+    """Return active sports with optional category, search, and city filters."""
+    try:
+        results = fetch_sports(
+            category=request.query_params.get("category"),
+            q=request.query_params.get("q"),
+            city=request.query_params.get("city"),
+        )
+    except InvalidQueryParameter as exc:
+        return Response(
+            {
+                "detail": exc.message,
+                "code": "invalid_query_parameter",
+                "parameter": exc.parameter,
+            },
+            status=400,
+        )
+
+    return Response({"count": len(results), "results": results})
+
+
+@api_view(["GET"])
+@permission_classes([AllowAny])
+def catalog_sport_detail(request: Request, identifier: str) -> Response:
+    """Return one active sport by id or name."""
+    try:
+        sport = fetch_sport(identifier, city=request.query_params.get("city"))
+    except (InvalidIdentifier, InvalidQueryParameter) as exc:
+        code = "invalid_identifier" if isinstance(exc, InvalidIdentifier) else "invalid_query_parameter"
+        return Response(
+            {
+                "detail": exc.message,
+                "code": code,
+                "parameter": exc.parameter,
+            },
+            status=400,
+        )
+
+    if sport is None:
+        return Response(
+            {
+                "detail": "رشته ورزشی یافت نشد.",
+                "code": "not_found",
+            },
+            status=404,
+        )
+
+    return Response(sport)
+
+
+@api_view(["GET"])
+@permission_classes([AllowAny])
+def catalog_facility_list(request: Request) -> Response:
+    """Return active club facilities ordered by display_order."""
+    results = fetch_facilities()
+    return Response({"count": len(results), "results": results})
+
+
+@api_view(["GET"])
+@permission_classes([AllowAny])
+def catalog_neighborhood_list(request: Request) -> Response:
+    """Return active neighborhoods for a city with published club counts."""
+    try:
+        results = fetch_neighborhoods(city=request.query_params.get("city"))
+    except InvalidQueryParameter as exc:
+        return Response(
+            {
+                "detail": exc.message,
+                "code": "invalid_query_parameter",
+                "parameter": exc.parameter,
+            },
+            status=400,
+        )
+
+    return Response({"count": len(results), "results": results})
+
+
+@api_view(["GET"])
+@permission_classes([AllowAny])
+def catalog_club_type_list(request: Request) -> Response:
+    """Return active club types with published club counts."""
+    try:
+        results = fetch_club_types(city=request.query_params.get("city"))
+    except InvalidQueryParameter as exc:
+        return Response(
+            {
+                "detail": exc.message,
+                "code": "invalid_query_parameter",
+                "parameter": exc.parameter,
+            },
+            status=400,
+        )
+
+    return Response({"count": len(results), "results": results})
 
 
 @api_view(["GET"])

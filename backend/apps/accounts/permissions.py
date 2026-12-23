@@ -108,3 +108,27 @@ def make_admin_permission_class(permission_key: str) -> type[BasePermission]:
 
     _AdminKeyPermission.__name__ = f"HasAdminPermission_{permission_key}"
     return _AdminKeyPermission
+
+
+def make_any_admin_permission_class(*permission_keys: str) -> type[BasePermission]:
+    """Build a DRF permission class allowing `super_admin` or `sub_admin` with any listed key."""
+    keys = tuple(dict.fromkeys(str(k).strip() for k in permission_keys if str(k).strip()))
+    if not keys:
+        raise ValueError("At least one admin permission key is required.")
+
+    class _AdminAnyKeyPermission(BasePermission):
+        message = "شما مجوز لازم برای انجام این عملیات مدیریتی را ندارید."
+
+        def has_permission(self, request: Request, view: object) -> bool:
+            user = request.user
+            if not is_active_authenticated_user(user):
+                return False
+            if user.role == UserRole.SUPER_ADMIN:
+                return True
+            if user.role == UserRole.SUB_ADMIN:
+                return any(has_sub_admin_permission(user.id, key) for key in keys)
+            return False
+
+    _AdminAnyKeyPermission.__name__ = f"HasAnyAdminPermission_{'_'.join(keys)}"
+    return _AdminAnyKeyPermission
+

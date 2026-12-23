@@ -235,3 +235,169 @@ export function resolveCatalogSource({
   if (apiLoaded) return { source: 'api', clubs: apiClubs, error: null };
   return { source: 'loading', clubs: [], error: null };
 }
+
+export const CATALOG_CATEGORIES_ENDPOINT = '/api/catalog/categories/';
+export const CATALOG_SPORTS_ENDPOINT = '/api/catalog/sports/';
+export const CATALOG_FACILITIES_ENDPOINT = '/api/catalog/facilities/';
+export const CATALOG_NEIGHBORHOODS_ENDPOINT = '/api/catalog/neighborhoods/';
+export const CATALOG_CLUB_TYPES_ENDPOINT = '/api/catalog/club-types/';
+
+let referenceCache = null;
+
+export function clearCatalogReferenceCache() {
+  referenceCache = null;
+}
+
+export function mapApiCategory(row) {
+  if (!row || typeof row !== 'object' || !row.id) return null;
+  return {
+    id: String(row.id),
+    name: row.name || '',
+    slug: row.slug || String(row.id),
+    description: row.description || '',
+    image: row.image_url || row.image || '',
+    displayOrder: toFiniteNumber(row.display_order) ?? 0,
+    sportsCount: toFiniteNumber(row.sports_count) ?? 0,
+  };
+}
+
+export function mapApiSport(row) {
+  if (!row || typeof row !== 'object' || !row.id) return null;
+  return {
+    id: String(row.id),
+    categoryId: row.category_id || row.categoryId || '',
+    categoryName: row.category_name || '',
+    categorySlug: row.category_slug || '',
+    categoryDescription: row.category_description || '',
+    name: row.name || '',
+    shortSummary: row.short_summary || row.shortSummary || '',
+    description: row.description || '',
+    image: row.image_url || row.image || '',
+    clubsCount: toFiniteNumber(row.clubs_count) ?? 0,
+  };
+}
+
+export function mapApiFacility(row) {
+  if (!row || typeof row !== 'object' || !row.id) return null;
+  return {
+    id: String(row.id),
+    name: row.name || '',
+    isStandard: row.is_standard !== false,
+    displayOrder: toFiniteNumber(row.display_order) ?? 0,
+  };
+}
+
+export function mapApiNeighborhood(row) {
+  if (!row || typeof row !== 'object' || !row.name) return null;
+  return {
+    id: toFiniteNumber(row.id),
+    cityId: toFiniteNumber(row.city_id),
+    citySlug: row.city_slug || '',
+    cityName: row.city_name || '',
+    name: row.name,
+    slug: row.slug || '',
+    displayOrder: toFiniteNumber(row.display_order) ?? 0,
+    clubsCount: toFiniteNumber(row.clubs_count) ?? 0,
+  };
+}
+
+export function mapApiClubType(row) {
+  if (!row || typeof row !== 'object' || !row.name) return null;
+  return {
+    id: toFiniteNumber(row.id),
+    name: row.name,
+    slug: row.slug || '',
+    displayOrder: toFiniteNumber(row.display_order) ?? 0,
+    clubsCount: toFiniteNumber(row.clubs_count) ?? 0,
+  };
+}
+
+function assertListPayload(data) {
+  if (!data || !Array.isArray(data.results)) {
+    throw new ApiError('پاسخ سرور در قالب درست نبود.', { status: 0, code: 'invalid_response' });
+  }
+  return data.results;
+}
+
+export async function fetchCatalogCategories(options = {}) {
+  const data = await apiGet(CATALOG_CATEGORIES_ENDPOINT, options);
+  return assertListPayload(data).map(mapApiCategory).filter(Boolean);
+}
+
+export async function fetchCatalogSports(filters = {}, options = {}) {
+  const params = new URLSearchParams();
+  if (filters.category && filters.category !== 'all') params.set('category', filters.category);
+  if (filters.query) params.set('q', filters.query);
+  if (filters.city) params.set('city', filters.city);
+  const qs = params.toString();
+  const url = qs ? `${CATALOG_SPORTS_ENDPOINT}?${qs}` : CATALOG_SPORTS_ENDPOINT;
+  const data = await apiGet(url, options);
+  return assertListPayload(data).map(mapApiSport).filter(Boolean);
+}
+
+export function buildSportDetailUrl(identifier, city = '') {
+  const base = `${CATALOG_SPORTS_ENDPOINT}${encodeURIComponent(String(identifier))}/`;
+  if (!city) return base;
+  const params = new URLSearchParams({ city });
+  return `${base}?${params.toString()}`;
+}
+
+export async function fetchCatalogSport(identifier, options = {}) {
+  const { city = '', ...requestOptions } = options;
+  const clean = String(identifier || '').trim();
+  if (!clean) {
+    throw new ApiError('شناسه رشته ورزشی الزامی است.', {
+      status: 400,
+      code: 'missing_identifier',
+    });
+  }
+  const data = await apiGet(buildSportDetailUrl(clean, city), requestOptions);
+  if (!data || typeof data !== 'object' || !data.id) {
+    throw new ApiError('پاسخ سرور در قالب درست نبود.', {
+      status: 0,
+      code: 'invalid_response',
+    });
+  }
+  return mapApiSport(data);
+}
+
+export async function fetchCatalogFacilities(options = {}) {
+  const data = await apiGet(CATALOG_FACILITIES_ENDPOINT, options);
+  return assertListPayload(data).map(mapApiFacility).filter(Boolean);
+}
+
+export async function fetchCatalogNeighborhoods(options = {}) {
+  const { city = '', ...requestOptions } = options;
+  const qs = city ? `?${new URLSearchParams({ city }).toString()}` : '';
+  const data = await apiGet(`${CATALOG_NEIGHBORHOODS_ENDPOINT}${qs}`, requestOptions);
+  return assertListPayload(data).map(mapApiNeighborhood).filter(Boolean);
+}
+
+export async function fetchCatalogClubTypes(options = {}) {
+  const { city = '', ...requestOptions } = options;
+  const qs = city ? `?${new URLSearchParams({ city }).toString()}` : '';
+  const data = await apiGet(`${CATALOG_CLUB_TYPES_ENDPOINT}${qs}`, requestOptions);
+  return assertListPayload(data).map(mapApiClubType).filter(Boolean);
+}
+
+export async function fetchCatalogReferenceData(options = {}) {
+  const { force = false, ...requestOptions } = options;
+  if (referenceCache && !force) return referenceCache;
+
+  const [categories, sports, facilities, neighborhoods, clubTypes] = await Promise.all([
+    fetchCatalogCategories(requestOptions),
+    fetchCatalogSports({}, requestOptions),
+    fetchCatalogFacilities(requestOptions),
+    fetchCatalogNeighborhoods(requestOptions),
+    fetchCatalogClubTypes(requestOptions),
+  ]);
+
+  referenceCache = {
+    categories,
+    sports,
+    facilities,
+    neighborhoods,
+    clubTypes,
+  };
+  return referenceCache;
+}

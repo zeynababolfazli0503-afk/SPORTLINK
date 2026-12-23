@@ -10,7 +10,7 @@
  * read/modify/delete against the notification owner on the server.
  */
 
-import { getCurrentUser } from './auth.js';
+import { getCurrentUser, isBackendSessionUser } from './auth.js';
 import {
   getUsers,
   getNotificationsList,
@@ -30,10 +30,23 @@ export const NOTIFICATION_TYPES = [
 ];
 
 const listeners = new Set();
+let serverUnreadCount = null;
 
 export function onNotificationsChange(fn) {
   listeners.add(fn);
   return () => listeners.delete(fn);
+}
+
+export function setServerUnreadCount(count) {
+  const next = Math.max(0, Number(count) || 0);
+  serverUnreadCount = next;
+  listeners.forEach((fn) => {
+    try {
+      fn(next);
+    } catch {
+      // ignore listener errors
+    }
+  });
 }
 
 function emitChange() {
@@ -61,6 +74,9 @@ export function getNotifications() {
 
 export function getUnreadCount() {
   if (!currentUserId()) return 0;
+  if (isBackendSessionUser()) {
+    return serverUnreadCount === null ? 0 : serverUnreadCount;
+  }
   return getNotifications().filter((n) => !n.read).length;
 }
 
