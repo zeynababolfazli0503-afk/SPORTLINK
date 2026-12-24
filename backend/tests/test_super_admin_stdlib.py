@@ -1,0 +1,176 @@
+"""Stdlib-only unit and security audit tests for the Super Admin Panel backend."""
+
+from __future__ import annotations
+
+import ast
+from pathlib import Path
+import sys
+import types
+import unittest
+from unittest import mock
+import uuid
+
+BACKEND_DIR = Path(__file__).resolve().parent.parent
+if str(BACKEND_DIR) not in sys.path:
+    sys.path.insert(0, str(BACKEND_DIR))
+
+from tests.test_manager_admin_stdlib import _ensure_django_stubs
+
+_ensure_django_stubs()
+
+from apps.core import admin_services, super_admin_services
+
+
+class FakeCursor:
+    def __init__(self, responses):
+        self.responses = list(responses)
+        self.queries = []
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        return False
+
+    def execute(self, sql, params=None):
+        self.queries.append((sql, list(params or [])))
+
+    def fetchone(self):
+        if not self.responses:
+            return None
+        return self.responses.pop(0)
+
+    def fetchall(self):
+        if not self.responses:
+            return []
+        item = self.responses.pop(0)
+        return item if isinstance(item, list) else []
+
+
+def _make_actor(role="super_admin"):
+    return types.SimpleNamespace(
+        id=str(uuid.uuid4()),
+        first_name="مدیر",
+        last_name="کل",
+        mobile="09151234567",
+        role=role,
+        is_active=True,
+    )
+
+
+class SuperAdminSecurityAuditTests(unittest.TestCase):
+    def test_every_super_admin_view_enforces_is_super_admin_and_csrf_on_mutations(self):
+        src = (BACKEND_DIR / "apps/core/super_admin_views.py").read_text(encoding="utf-8")
+        tree = ast.parse(src)
+        views = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name.endswith("_view")]
+        self.assertGreaterEqual(len(views), 17)
+
+        for fn in views:
+            decos = [ast.unparse(d) for d in fn.decorator_list]
+            self.assertTrue(
+                any("IsSuperAdmin" in d for d in decos),
+                f"{fn.name} must enforce IsSuperAdmin",
+            )
+            mutating = any(
+                any(m in d for m in ('"POST"', '"PATCH"', '"PUT"', '"DELETE"'))
+                for d in decos
+                if "api_view" in d
+            )
+            if mutating:
+                self.assertTrue(
+                    any(d == "csrf_enforced" for d in decos),
+                    f"Mutating view {fn.name} must enforce @csrf_enforced",
+                )
+
+    def test_super_admin_services_has_no_select_star_or_sensitive_columns(self):
+        src = (BACKEND_DIR / "apps/core/super_admin_services.py").read_text(encoding="utf-8")
+        tree = ast.parse(src)
+        doc = ast.get_docstring(tree, clean=False) or ""
+        body_src = src.replace(doc, "")
+        self.assertNotIn("SELECT *", body_src.upper())
+        for forbidden in ("password_hash", "token_hash", "code_hash"):
+            self.assertNotIn(forbidden, body_src)
+
+    def test_admin_urls_mounts_super_routes(self):
+        src = (BACKEND_DIR / "apps/core/admin_urls.py").read_text(encoding="utf-8")
+        self.assertIn('path("super/", include("apps.core.super_admin_urls"))', src)
+
+
+class SuperAdminServiceUnitTests(unittest.TestCase):
+    def test_publish_rejects_incomplete_club_record(self):
+        club_id = str(uuid.uuid4())
+        actor = _make_actor()
+        cursor = FakeCursor([
+            (club_id, "باشگاه تست", "pending", None, None, "کوچه", "invalid", None, None)
+        ])
+        with mock.patch.object(admin_services.connection, "cursor", return_value=cursor):
+            with self.assertRaises(admin_services.AdminPanelError) as ctx:
+                admin_services.update_admin_club_status(actor, club_id, "published")
+        self.assertEqual(ctx.exception.status_code, 400)
+        self.assertEqual(ctx.exception.code, "incomplete_club_record")
+
+    def test_update_club_rejects_price_max_below_price_min(self):
+        club_id = str(uuid.uuid4())
+        actor = _make_actor()
+        cursor = FakeCursor([
+            (
+                club_id, "باشگاه آفتاب", 1, 2, 3,
+                "آدرس", "مشهد بلوار وکیل‌آباد", "",
+                "", "", "05138451234", "",
+                "", "", False, None, None, "استعلام قیمت",
+                False, 0,
+            )
+        ])
+        with mock.patch.object(super_admin_services.connection, "cursor", return_value=cursor):
+            with self.assertRaises(admin_services.AdminPanelError) as ctx:
+                super_admin_services.update_super_admin_club(
+                    actor,
+                    club_id,
+                    {"has_price": True, "price_min_toman": 500000, "price_max_toman": 200000},
+                )
+        self.assertEqual(ctx.exception.field, "price_max_toman")
+
+    def test_assign_manager_rejects_user_already_managing_other_club(self):
+        actor = _make_actor()
+        user_id = str(uuid.uuid4())
+        club_id = str(uuid.uuid4())
+        other_club_id = str(uuid.uuid4())
+        cursor = FakeCursor([
+            (user_id, "علی", "رضایی", "user", True),
+            (club_id, "باشگاه جدید", None),
+            (other_club_id, "باشگاه قبلی"),
+        ])
+        with mock.patch.object(super_admin_services.connection, "cursor", return_value=cursor):
+            with self.assertRaises(admin_services.AdminPanelError) as ctx:
+                super_admin_services.assign_club_manager(actor, user_id=user_id, club_id=club_id)
+        self.assertEqual(ctx.exception.status_code, 409)
+        self.assertEqual(ctx.exception.code, "manager_already_assigned")
+
+    def test_revoke_manager_rejects_non_matching_manager(self):
+        actor = _make_actor()
+        user_id = str(uuid.uuid4())
+        other_id = str(uuid.uuid4())
+        club_id = str(uuid.uuid4())
+        cursor = FakeCursor([
+            (club_id, "باشگاه تست", other_id),
+        ])
+        with mock.patch.object(super_admin_services.connection, "cursor", return_value=cursor):
+            with self.assertRaises(admin_services.AdminPanelError) as ctx:
+                super_admin_services.revoke_club_manager(actor, user_id=user_id, club_id=club_id)
+        self.assertEqual(ctx.exception.status_code, 409)
+        self.assertEqual(ctx.exception.code, "not_club_manager")
+
+    def test_activity_logs_rejects_invalid_date(self):
+        with self.assertRaises(admin_services.AdminPanelError) as ctx:
+            super_admin_services.list_super_activity_logs(date_from="not-a-date")
+        self.assertEqual(ctx.exception.field, "date_from")
+
+    def test_create_category_rejects_unsafe_slug(self):
+        actor = _make_actor()
+        with self.assertRaises(admin_services.AdminPanelError) as ctx:
+            super_admin_services.create_super_category(actor, {"id": "../bad!", "name": "تست"})
+        self.assertEqual(ctx.exception.code, "invalid_slug")
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -73,9 +73,7 @@ async function loadCombinedIndex({ apiMode = isApiClubMode(), localClubs } = {})
   }
 
   if (error) {
-    const byId = new Map();
-    for (const club of local) byId.set(club.id, club);
-    return { byId, apiAvailable: false, error };
+    return { byId: new Map(), apiAvailable: false, error };
   }
 
   const byId = new Map();

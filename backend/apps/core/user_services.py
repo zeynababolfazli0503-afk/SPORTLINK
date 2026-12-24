@@ -1212,3 +1212,295 @@ def create_contact_message(
         "status": str(row[1]),
         "created_at": _iso(row[2]),
     }
+
+
+# ---------------------------------------------------------------------------
+# Public/User New Club Registration Requests (uses existing `clubs` table)
+# ---------------------------------------------------------------------------
+
+CLUB_REGISTRATION_STATUS_LABELS: dict[str, str] = {
+    "pending": "در انتظار بررسی",
+    "published": "تأیید و منتشرشده",
+    "rejected": "رد شده",
+    "archived": "بایگانی‌شده",
+}
+
+
+def _generate_pending_club_slug(name: str) -> str:
+    """Create a collision-resistant ASCII slug matching the `clubs.slug` UNIQUE constraint."""
+    base = "".join(ch.lower() if ch.isascii() and ch.isalnum() else "-" for ch in str(name or ""))
+    base = "-".join(part for part in base.split("-") if part)[:48] or "club"
+    suffix = uuid.uuid4().hex[:10]
+    return f"{base}-{suffix}"
+
+
+def _serialize_club_registration(row_dict: Mapping[str, Any]) -> dict[str, Any]:
+    st = str(row_dict["status"])
+    return {
+        "id": str(row_dict["id"]),
+        "name": str(row_dict["name"]),
+        "club_type_name": str(row_dict.get("club_type_name") or ""),
+        "neighborhood_name": str(row_dict.get("neighborhood_name") or ""),
+        "full_address": str(row_dict.get("full_address") or ""),
+        "phone": str(row_dict.get("phone") or ""),
+        "description": str(row_dict.get("description") or ""),
+        "status": st,
+        "status_label": CLUB_REGISTRATION_STATUS_LABELS.get(st, st),
+        "rejection_reason": str(row_dict.get("rejection_reason") or ""),
+        "created_at": _iso(row_dict.get("created_at")),
+        "updated_at": _iso(row_dict.get("updated_at")),
+    }
+
+
+def _is_club_registration_enabled(cursor: Any) -> bool:
+    cursor.execute("SELECT allow_club_registration FROM platform_settings WHERE id = 1 LIMIT 1")
+    row = cursor.fetchone()
+    if row is None:
+        return True
+    return bool(row[0])
+
+
+def list_user_club_registrations(user_id: str) -> list[dict[str, Any]]:
+    with connection.cursor() as cursor:
+        cursor.execute(
+            """
+            SELECT
+              c.id,
+              c.name,
+              ct.name AS club_type_name,
+              n.name AS neighborhood_name,
+              c.full_address,
+              c.phone,
+              c.description,
+              c.status,
+              c.rejection_reason,
+              c.created_at,
+              c.updated_at
+            FROM clubs c
+            JOIN club_types ct ON ct.id = c.club_type_id
+            JOIN neighborhoods n ON n.city_id = c.city_id AND n.id = c.neighborhood_id
+            WHERE c.submitted_by_user_id = %s AND c.deleted_at IS NULL
+            ORDER BY c.created_at DESC
+            LIMIT 50
+            """,
+            [str(user_id)],
+        )
+        columns = [col[0] for col in cursor.description]
+        return [_serialize_club_registration(dict(zip(columns, row))) for row in cursor.fetchall()]
+
+
+def create_club_registration_request(user_id: str, data: Mapping[str, Any]) -> dict[str, Any]:
+    """Submit a new club registration request stored with ``status='pending'`` for admin review."""
+    if not isinstance(data, Mapping):
+        raise UserFeatureError("بدنه درخواست نامعتبر است.", status_code=400, code="invalid_body")
+
+    name_res = validate_required_text(data.get("name"), "نام مجموعه", min_len=2, max_len=120)
+    if not name_res.valid:
+        raise UserFeatureError(name_res.message, status_code=400, code="invalid_name", field="name")
+
+    addr_res = validate_required_text(data.get("full_address"), "آدرس در مشهد", min_len=5, max_len=300)
+    if not addr_res.valid:
+        raise UserFeatureError(addr_res.message, status_code=400, code="invalid_address", field="full_address")
+
+    phone_res = validate_required_text(data.get("phone"), "شماره تماس", min_len=6, max_len=40)
+    if not phone_res.valid:
+        raise UserFeatureError(phone_res.message, status_code=400, code="invalid_phone", field="phone")
+
+    clean_phone = phone_res.normalized
+    digits_only = "".join(ch for ch in clean_phone if ch.isdigit())
+    if len(digits_only) < 6 or len(digits_only) > 15:
+        raise UserFeatureError(
+            "شماره تماس باید شامل ۶ تا ۱۵ رقم معتبر باشد.",
+            status_code=400,
+            code="invalid_phone",
+            field="phone",
+        )
+
+    desc_res = validate_required_text(data.get("description"), "توضیحات", min_len=10, max_len=2000)
+    if not desc_res.valid:
+        raise UserFeatureError(desc_res.message, status_code=400, code="invalid_description", field="description")
+
+    raw_neighborhood = str(data.get("neighborhood") or data.get("neighborhood_name") or "").strip()
+    raw_neighborhood_id = data.get("neighborhood_id")
+    raw_club_type = str(data.get("club_type") or data.get("club_type_name") or "").strip()
+    raw_club_type_id = data.get("club_type_id")
+
+    if not raw_neighborhood and raw_neighborhood_id in (None, ""):
+        raise UserFeatureError("انتخاب محله الزامی است.", status_code=400, code="invalid_neighborhood", field="neighborhood")
+    if not raw_club_type and raw_club_type_id in (None, ""):
+        raise UserFeatureError("انتخاب نوع مجموعه الزامی است.", status_code=400, code="invalid_club_type", field="club_type")
+
+    short_address = addr_res.normalized[:200]
+    short_description = desc_res.normalized[:300]
+    slug = _generate_pending_club_slug(name_res.normalized)
+
+    try:
+        with transaction.atomic():
+            with connection.cursor() as cursor:
+                if not _is_club_registration_enabled(cursor):
+                    raise UserFeatureError(
+                        "ثبت درخواست مجموعه جدید در حال حاضر توسط مدیریت سامانه غیرفعال شده است.",
+                        status_code=403,
+                        code="club_registration_disabled",
+                    )
+
+                if raw_neighborhood_id not in (None, ""):
+                    try:
+                        nid_int = int(raw_neighborhood_id)
+                    except (TypeError, ValueError) as exc:
+                        raise UserFeatureError(
+                            "شناسه محله نامعتبر است.",
+                            status_code=400,
+                            code="invalid_neighborhood",
+                            field="neighborhood_id",
+                        ) from exc
+                    cursor.execute(
+                        """
+                        SELECT n.city_id, n.id, n.name
+                        FROM neighborhoods n
+                        JOIN cities ci ON ci.id = n.city_id AND ci.is_active = TRUE
+                        WHERE n.id = %s AND n.is_active = TRUE
+                        LIMIT 1
+                        """,
+                        [nid_int],
+                    )
+                else:
+                    cursor.execute(
+                        """
+                        SELECT n.city_id, n.id, n.name
+                        FROM neighborhoods n
+                        JOIN cities ci ON ci.id = n.city_id AND ci.is_active = TRUE
+                        WHERE (n.name = %s OR n.slug = %s) AND n.is_active = TRUE
+                        ORDER BY CASE WHEN ci.slug = 'mashhad' THEN 0 ELSE 1 END
+                        LIMIT 1
+                        """,
+                        [raw_neighborhood, raw_neighborhood],
+                    )
+                hood_row = cursor.fetchone()
+                if hood_row is None:
+                    raise UserFeatureError(
+                        "محله انتخاب‌شده معتبر یا فعال نیست.",
+                        status_code=400,
+                        code="invalid_neighborhood",
+                        field="neighborhood",
+                    )
+                city_id, neighborhood_id, neighborhood_name = int(hood_row[0]), int(hood_row[1]), str(hood_row[2])
+
+                if raw_club_type_id not in (None, ""):
+                    try:
+                        ctid_int = int(raw_club_type_id)
+                    except (TypeError, ValueError) as exc:
+                        raise UserFeatureError(
+                            "شناسه نوع مجموعه نامعتبر است.",
+                            status_code=400,
+                            code="invalid_club_type",
+                            field="club_type_id",
+                        ) from exc
+                    cursor.execute(
+                        "SELECT id, name FROM club_types WHERE id = %s AND is_active = TRUE LIMIT 1",
+                        [ctid_int],
+                    )
+                else:
+                    cursor.execute(
+                        "SELECT id, name FROM club_types WHERE (name = %s OR slug = %s) AND is_active = TRUE LIMIT 1",
+                        [raw_club_type, raw_club_type],
+                    )
+                type_row = cursor.fetchone()
+                if type_row is None:
+                    raise UserFeatureError(
+                        "نوع مجموعه انتخاب‌شده معتبر یا فعال نیست.",
+                        status_code=400,
+                        code="invalid_club_type",
+                        field="club_type",
+                    )
+                club_type_id, club_type_name = int(type_row[0]), str(type_row[1])
+
+                cursor.execute(
+                    """
+                    SELECT id, status
+                    FROM clubs
+                    WHERE deleted_at IS NULL
+                      AND city_id = %s
+                      AND neighborhood_id = %s
+                      AND LOWER(TRIM(name)) = LOWER(TRIM(%s))
+                      AND status IN ('pending', 'published')
+                    LIMIT 1
+                    """,
+                    [city_id, neighborhood_id, name_res.normalized],
+                )
+                duplicate = cursor.fetchone()
+                if duplicate is not None:
+                    raise UserFeatureError(
+                        "باشگاهی با این نام در همین محله قبلاً ثبت شده یا در صف بررسی قرار دارد.",
+                        status_code=409,
+                        code="duplicate_club_registration",
+                        field="name",
+                    )
+
+                cursor.execute(
+                    """
+                    INSERT INTO clubs (
+                      slug,
+                      name,
+                      club_type_id,
+                      city_id,
+                      neighborhood_id,
+                      short_address,
+                      full_address,
+                      short_description,
+                      description,
+                      has_price,
+                      price_min_toman,
+                      price_max_toman,
+                      price_label,
+                      phone,
+                      manager_user_id,
+                      submitted_by_user_id,
+                      status,
+                      is_featured
+                    )
+                    VALUES (
+                      %s, %s, %s, %s, %s,
+                      %s, %s, %s, %s,
+                      FALSE, NULL, NULL, 'استعلام قیمت', %s,
+                      NULL, %s, 'pending', FALSE
+                    )
+                    RETURNING
+                      id,
+                      name,
+                      full_address,
+                      phone,
+                      description,
+                      status,
+                      rejection_reason,
+                      created_at,
+                      updated_at
+                    """,
+                    [
+                        slug,
+                        name_res.normalized,
+                        club_type_id,
+                        city_id,
+                        neighborhood_id,
+                        short_address,
+                        addr_res.normalized,
+                        short_description,
+                        desc_res.normalized,
+                        clean_phone,
+                        str(user_id),
+                    ],
+                )
+                row = cursor.fetchone()
+                columns = [col[0] for col in cursor.description]
+    except IntegrityError as exc:
+        raise UserFeatureError(
+            "ثبت درخواست مجموعه به دلیل تداخل داده‌ها ممکن نشد. لطفاً دوباره تلاش کنید.",
+            status_code=409,
+            code="club_registration_conflict",
+        ) from exc
+
+    record = dict(zip(columns, row))
+    record["club_type_name"] = club_type_name
+    record["neighborhood_name"] = neighborhood_name
+    return _serialize_club_registration(record)
+

@@ -151,7 +151,7 @@ test('resolver accepts a UUID alias and returns the canonical legacy_key ID', as
   assert.deepEqual(resolved.unresolved, []);
 });
 
-test('resolver falls back to local when the API catalog fails', async () => {
+test('resolver surfaces API failure without falling back to local in API mode', async () => {
   const local = [localClub('legacy-1', 'Local One')];
   saveClubs(local);
 
@@ -161,14 +161,16 @@ test('resolver falls back to local when the API catalog fails', async () => {
   assert.equal(directory.apiAvailable, false);
   assert.ok(directory.error);
   assert.equal(directory.error.code, 'http_500');
-  assert.deepEqual(directory.clubs.map((club) => club.id), ['legacy-1']);
+  assert.deepEqual(directory.clubs, []);
 
   const resolved = await resolveClubIds(
     ['legacy-1', 'missing'],
     { localClubs: local, apiMode: true }
   );
-  assert.equal(resolved.clubs.length, 1);
-  assert.deepEqual(resolved.unresolved, ['missing']);
+  assert.equal(resolved.apiAvailable, false);
+  assert.ok(resolved.error);
+  assert.equal(resolved.clubs.length, 0);
+  assert.deepEqual(resolved.unresolved, ['legacy-1', 'missing']);
 });
 
 test('resolver is read-only and does not write LocalStorage', async () => {

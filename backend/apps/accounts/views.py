@@ -328,12 +328,12 @@ def otp_login_view(request: Request) -> Response:
         return _rate_limited_response(limit.retry_after_seconds)
 
     try:
+        verify_outcome = verify_otp_and_issue_token(
+            raw_mobile=data["mobile"],
+            purpose=OtpPurpose.LOGIN,
+            raw_code=data["code"],
+        )
         with transaction.atomic():
-            verify_outcome = verify_otp_and_issue_token(
-                raw_mobile=data["mobile"],
-                purpose=OtpPurpose.LOGIN,
-                raw_code=data["code"],
-            )
             consume_verified_otp_token(
                 verification_token=verify_outcome.verification_token,
                 mobile=verify_outcome.mobile,

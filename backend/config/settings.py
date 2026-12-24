@@ -13,7 +13,7 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
-from config.env_validation import validate_env_config
+from config.env_validation import build_cache_config, validate_env_config
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 PROJECT_ROOT = BASE_DIR.parent
@@ -33,6 +33,22 @@ SECRET_KEY = ENV_CONFIG.secret_key
 DEBUG = ENV_CONFIG.debug
 ALLOWED_HOSTS = list(ENV_CONFIG.allowed_hosts)
 OTP_DELIVERY_MODE = ENV_CONFIG.otp_delivery_mode
+SMS_PROVIDER = ENV_CONFIG.sms_provider
+SMS_API_URL = ENV_CONFIG.sms_api_url
+SMS_API_KEY = ENV_CONFIG.sms_api_key
+SMS_SENDER_LINE = ENV_CONFIG.sms_sender_line
+SMS_TIMEOUT_SECONDS = ENV_CONFIG.sms_timeout_seconds
+
+OBJECT_STORAGE_ENDPOINT = ENV_CONFIG.object_storage_endpoint
+OBJECT_STORAGE_BUCKET = ENV_CONFIG.object_storage_bucket
+OBJECT_STORAGE_ACCESS_KEY_ID = ENV_CONFIG.object_storage_access_key_id
+OBJECT_STORAGE_SECRET_ACCESS_KEY = ENV_CONFIG.object_storage_secret_access_key
+OBJECT_STORAGE_REGION = ENV_CONFIG.object_storage_region
+OBJECT_STORAGE_PUBLIC_BASE_URL = ENV_CONFIG.object_storage_public_base_url
+OBJECT_STORAGE_USE_SSL = ENV_CONFIG.object_storage_use_ssl
+AVATAR_STORAGE_CONFIGURED = ENV_CONFIG.object_storage_configured
+
+CACHES = build_cache_config(ENV_CONFIG)
 
 # Installed apps exclude `django.contrib.admin` and custom migrations.
 # `django.contrib.contenttypes` is included only to satisfy `django.contrib.auth`'s
@@ -150,18 +166,30 @@ def build_csrf_trusted_origins(debug: bool, allowed_hosts: list[str] | tuple[str
                 "http://127.0.0.1:8000",
             ]
         )
-    origins.extend(
-        f"https://{host}"
-        for host in allowed_hosts
-        if host not in {"localhost", "127.0.0.1", "*"}
-    )
+    for host in allowed_hosts:
+        cleaned = host.strip()
+        if not cleaned or cleaned in {"localhost", "127.0.0.1", "*"}:
+            continue
+        if cleaned.startswith("."):
+            origins.append(f"https://*{cleaned}")
+        else:
+            origins.append(f"https://{cleaned}")
     return origins
 
 
 CSRF_TRUSTED_ORIGINS = build_csrf_trusted_origins(DEBUG, ALLOWED_HOSTS)
 
-# Enable proxy HTTPS detection ONLY in production when explicitly behind a trusted
-# reverse proxy (Nginx/Caddy) configured to overwrite/strip client X-Forwarded-Proto.
+# Baseline HTTP security headers
+SECURE_CONTENT_TYPE_NOSNIFF = True
+SECURE_REFERRER_POLICY = "strict-origin-when-cross-origin"
+X_FRAME_OPTIONS = "DENY"
+
+# Enable proxy HTTPS detection and HSTS ONLY in production when explicitly behind a
+# trusted reverse proxy (Nginx/Caddy) configured to overwrite/strip client X-Forwarded-Proto.
+if not DEBUG:
+    SECURE_HSTS_SECONDS = 31536000
+    SECURE_HSTS_INCLUDE_SUBDOMAINS = True
+
 if not DEBUG and ENV_CONFIG.trust_proxy_ssl:
     SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
 

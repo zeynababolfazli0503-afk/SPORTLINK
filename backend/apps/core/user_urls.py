@@ -4,6 +4,7 @@ from django.urls import path
 
 from apps.core.user_views import (
     user_avatar_view,
+    user_club_registrations_view,
     user_compare_remove_view,
     user_compare_view,
     user_favorite_club_add_view,
@@ -61,5 +62,10 @@ urlpatterns = [
         "management-requests/",
         user_management_requests_view,
         name="user-management-requests",
+    ),
+    path(
+        "club-registrations/",
+        user_club_registrations_view,
+        name="user-club-registrations",
     ),
 ]

@@ -421,7 +421,6 @@ export function initClubsPage() {
       <div class="state-box api-status-box">
         <h3>بارگذاری اطلاعات از سرور ممکن نشد</h3>
         <p>${escapeHtml(message)}</p>
-        <p>داده‌های LocalStorage نمایش داده می‌شوند.</p>
         <button type="button" class="btn btn-primary" id="api-retry-btn">تلاش دوباره</button>
       </div>
     `;
@@ -580,7 +579,7 @@ export function initClubsPage() {
       apiLoaded,
       apiError,
       apiClubs,
-      localClubs: apiMode && apiLoaded ? [] : getPublishedClubs(),
+      localClubs: apiMode ? [] : getPublishedClubs(),
     });
 
     if (resolved.source === 'loading') {
@@ -597,6 +596,19 @@ export function initClubsPage() {
           <p>لطفاً کمی صبر کنید.</p>
         </div>
       `;
+      if (paginationEl) paginationEl.innerHTML = '';
+      if (mobileMoreWrap) mobileMoreWrap.hidden = true;
+      return;
+    }
+
+    if (resolved.source === 'error') {
+      if (resultsCountEl) resultsCountEl.textContent = 'دریافت اطلاعات باشگاه‌ها ناموفق بود';
+      renderActiveFilters();
+      renderCompareFloatingBar();
+      if (resultsGrid) {
+        resultsGrid.className = '';
+        resultsGrid.innerHTML = '';
+      }
       if (paginationEl) paginationEl.innerHTML = '';
       if (mobileMoreWrap) mobileMoreWrap.hidden = true;
       return;

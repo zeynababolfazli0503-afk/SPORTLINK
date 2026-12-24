@@ -288,7 +288,7 @@ export async function loginWithCredentials(identifierRaw, passwordRaw) {
     return {
       ok: false,
       field: 'csrf',
-      message: 'امکان تأكيد امنیتی درخواست وجود ندارد. لطفاً صفحه را بازنشانی کنید.',
+      message: 'امکان تأیید امنیتی درخواست وجود ندارد. لطفاً صفحه را بازنشانی کنید.',
     };
   }
 

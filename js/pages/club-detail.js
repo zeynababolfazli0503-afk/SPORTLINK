@@ -479,16 +479,10 @@ export async function initClubDetailPage() {
       return;
     }
 
-    const localClub = getClubs().find((c) => c.id === clubId && c.status === 'published');
-    if (localClub) {
-      renderClub(root, localClub, {
-        analytics: 'local',
-        warning: 'اتصال به API ممکن نیست و از اطلاعات ذخیره‌شده محلی استفاده می‌شود.',
-        onRetry: () => window.location.reload(),
-      });
-      return;
-    }
-
-    renderError(root, 'دانستن اطلاعات باشگاه ممکن نشد.', () => window.location.reload());
+    renderError(
+      root,
+      error?.message || 'دریافت اطلاعات باشگاه ممکن نشد. لطفاً دوباره تلاش کنید.',
+      () => void initClubDetailPage(),
+    );
   }
 }

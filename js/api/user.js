@@ -21,6 +21,7 @@ export const USER_API_ENDPOINTS = {
   NOTIFICATIONS_READ_ALL: '/api/user/notifications/read-all/',
   REPORTS: '/api/user/reports/',
   MANAGEMENT_REQUESTS: '/api/user/management-requests/',
+  CLUB_REGISTRATIONS: '/api/user/club-registrations/',
   CONTACT: '/api/support/contact/',
 };
 
@@ -349,6 +350,56 @@ export async function createUserManagementRequest({
   return {
     detail: data?.detail || 'درخواست مدیریت باشگاه ثبت شد.',
     request: mapManagementRequestItem(data?.request),
+  };
+}
+
+function mapClubRegistrationItem(row) {
+  if (!row || typeof row !== 'object') return null;
+  return {
+    id: String(row.id),
+    name: row.name || '',
+    clubTypeName: row.club_type_name || '',
+    neighborhoodName: row.neighborhood_name || '',
+    fullAddress: row.full_address || '',
+    phone: row.phone || '',
+    description: row.description || '',
+    statusKey: row.status || 'pending',
+    status: row.status_label || row.status || '',
+    rejectionReason: row.rejection_reason || '',
+    createdAt: row.created_at || null,
+    createdAtJalali: row.created_at ? toJalaliDate(row.created_at) : '',
+  };
+}
+
+export async function fetchUserClubRegistrations() {
+  const data = await userApiRequest(USER_API_ENDPOINTS.CLUB_REGISTRATIONS);
+  return Array.isArray(data?.results)
+    ? data.results.map(mapClubRegistrationItem).filter(Boolean)
+    : [];
+}
+
+export async function createUserClubRegistration({
+  name,
+  clubType,
+  neighborhood,
+  fullAddress,
+  phone,
+  description,
+}) {
+  const data = await userApiRequest(USER_API_ENDPOINTS.CLUB_REGISTRATIONS, {
+    method: 'POST',
+    body: {
+      name,
+      club_type: clubType,
+      neighborhood,
+      full_address: fullAddress,
+      phone,
+      description,
+    },
+  });
+  return {
+    detail: data?.detail || 'درخواست ثبت مجموعه جدید با موفقیت ارسال شد.',
+    clubRegistration: mapClubRegistrationItem(data?.club_registration),
   };
 }
 

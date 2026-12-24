@@ -403,13 +403,15 @@ test('catalog source resolves loading, API, and local fallback states', () => {
     localClubs,
   }).source, 'loading');
 
-  assert.equal(resolveCatalogSource({
+  const errorResult = resolveCatalogSource({
     apiMode: true,
     apiLoaded: false,
     apiError: new Error('failed'),
     apiClubs: [],
     localClubs,
-  }).source, 'local');
+  });
+  assert.equal(errorResult.source, 'error');
+  assert.equal(errorResult.clubs.length, 0);
 
   const apiResult = resolveCatalogSource({
     apiMode: true,

@@ -231,7 +231,7 @@ export function resolveCatalogSource({
   localClubs,
 }) {
   if (!apiMode) return { source: 'local', clubs: localClubs, error: null };
-  if (apiError) return { source: 'local', clubs: localClubs, error: apiError };
+  if (apiError) return { source: 'error', clubs: [], error: apiError };
   if (apiLoaded) return { source: 'api', clubs: apiClubs, error: null };
   return { source: 'loading', clubs: [], error: null };
 }

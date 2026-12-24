@@ -749,7 +749,8 @@ def update_admin_club_status(
         with connection.cursor() as cursor:
             cursor.execute(
                 """
-                SELECT id, name, status, submitted_by_user_id, manager_user_id
+                SELECT id, name, status, submitted_by_user_id, manager_user_id,
+                       full_address, phone, neighborhood_id, club_type_id
                 FROM clubs
                 WHERE id = %s AND deleted_at IS NULL
                 FOR UPDATE
@@ -761,6 +762,23 @@ def update_admin_club_status(
                 raise AdminPanelError("باشگاه موردنظر یافت نشد.", status_code=404, code="club_not_found")
 
             if status_str == "published":
+                missing_fields = []
+                if len(str(row[1] or "").strip()) < 2:
+                    missing_fields.append("نام باشگاه")
+                if len(str(row[5] or "").strip()) < 5:
+                    missing_fields.append("آدرس کامل")
+                if not PHONE_RE.match(str(row[6] or "").strip()):
+                    missing_fields.append("شماره تماس معتبر")
+                if row[7] is None:
+                    missing_fields.append("محله")
+                if row[8] is None:
+                    missing_fields.append("نوع مجموعه")
+                if missing_fields:
+                    raise AdminPanelError(
+                        f"برای انتشار باشگاه، تکمیل این موارد الزامی است: {'، '.join(missing_fields)}",
+                        status_code=400,
+                        code="incomplete_club_record",
+                    )
                 cursor.execute(
                     """
                     UPDATE clubs
@@ -843,6 +861,8 @@ def list_admin_sports(*, search: str = "", category_id: str = "") -> list[dict[s
                 s.category_id,
                 sc.name,
                 s.short_summary,
+                s.description,
+                s.image_url,
                 s.is_active,
                 COUNT(DISTINCT cs.club_id) FILTER (WHERE c.deleted_at IS NULL)
             FROM sports s
@@ -850,7 +870,7 @@ def list_admin_sports(*, search: str = "", category_id: str = "") -> list[dict[s
             LEFT JOIN club_sports cs ON cs.sport_id = s.id
             LEFT JOIN clubs c ON c.id = cs.club_id
             WHERE {" AND ".join(clauses)}
-            GROUP BY s.id, s.name, s.category_id, sc.name, s.short_summary, s.is_active
+            GROUP BY s.id, s.name, s.category_id, sc.name, s.short_summary, s.description, s.image_url, s.is_active
             ORDER BY s.name ASC
             """,
             params,
@@ -862,8 +882,10 @@ def list_admin_sports(*, search: str = "", category_id: str = "") -> list[dict[s
                 "category_id": str(r[2]),
                 "category_name": str(r[3]),
                 "short_summary": str(r[4] or ""),
-                "is_active": bool(r[5]),
-                "clubs_count": int(r[6] or 0),
+                "description": str(r[5] or ""),
+                "image_url": str(r[6] or ""),
+                "is_active": bool(r[7]),
+                "clubs_count": int(r[8] or 0),
             }
             for r in cursor.fetchall()
         ]

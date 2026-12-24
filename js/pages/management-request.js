@@ -8,6 +8,7 @@ import { getManagementRequests, getPublishedClubs } from '../storage.js';
 import { resolveClubDirectory } from '../api/resolver.js';
 import { fetchCatalogReferenceData } from '../api/catalog.js';
 import {
+  createUserClubRegistration,
   createUserManagementRequest,
   fetchUserManagementRequests,
 } from '../api/user.js';
@@ -211,13 +212,18 @@ export async function initManagementRequestPage() {
     }
   });
 
-  // New Club Registration Request awaits the admin review & club onboarding phase
-  newClubForm?.addEventListener('submit', (e) => {
+  // New Club Registration Request submits as pending club for Super Admin review (no auto-publish)
+  let newClubSubmitting = false;
+  const newClubSubmitBtn = newClubForm?.querySelector('button[type="submit"]');
+  newClubForm?.addEventListener('submit', async (e) => {
     e.preventDefault();
+    if (newClubSubmitting) return;
     const ncName = document.getElementById('nc-name');
     const ncAddr = document.getElementById('nc-address');
     const ncPhone = document.getElementById('nc-phone');
     const ncDesc = document.getElementById('nc-desc');
+    const newClubStatusEl = document.getElementById('new-club-demo-status');
+    if (newClubStatusEl) newClubStatusEl.hidden = true;
 
     const vName = validateRequiredText(ncName?.value, 'نام مجموعه', 2, 100);
     const vAddr = validateRequiredText(ncAddr?.value, 'آدرس در مشهد', 5, 160);
@@ -231,13 +237,47 @@ export async function initManagementRequestPage() {
 
     if (!vName.valid || !vAddr.valid || !vPhone.valid || !vDesc.valid) return;
 
-    const newClubStatusEl = document.getElementById('new-club-demo-status');
-    if (newClubStatusEl) {
-      newClubStatusEl.className = 'form-alert is-info';
-      newClubStatusEl.textContent = 'اطلاعات معتبر است؛ ثبت مجموعه جدید در مرحله پنل مدیریت و بررسی باشگاه‌ها متصل خواهد شد.';
-      newClubStatusEl.hidden = false;
+    if (!backendMode) {
+      if (newClubStatusEl) {
+        newClubStatusEl.className = 'form-alert is-info';
+        newClubStatusEl.textContent = 'در حالت آزمایشی درخواست ثبت مجموعه جدید روی سرور ارسال نمی‌شود. لطفاً با حساب کاربری متصل به سرور وارد شوید.';
+        newClubStatusEl.hidden = false;
+      }
+      return;
     }
-    showToast({ type: 'info', message: 'سرویس ثبت مجموعه جدید در مرحله بعدی متصل می‌شود.' });
+
+    newClubSubmitting = true;
+    setButtonLoading(newClubSubmitBtn, true, 'در حال ارسال درخواست...');
+    try {
+      const res = await createUserClubRegistration({
+        name: vName.normalized,
+        neighborhood: ncNeighborhood?.value || '',
+        clubType: ncType?.value || '',
+        fullAddress: vAddr.normalized,
+        phone: vPhone.normalized,
+        description: vDesc.normalized,
+      });
+      newClubForm.reset();
+      if (newClubStatusEl) {
+        newClubStatusEl.className = 'form-alert is-success';
+        newClubStatusEl.textContent = res.detail;
+        newClubStatusEl.hidden = false;
+      }
+      showToast({
+        type: 'success',
+        message: 'درخواست ثبت مجموعه جدید در صف بررسی مدیر سامانه قرار گرفت.',
+      });
+    } catch (err) {
+      if (newClubStatusEl) {
+        newClubStatusEl.className = `form-alert ${err?.status === 0 ? 'is-info' : 'is-error'}`;
+        newClubStatusEl.textContent = err?.message || 'ثبت درخواست مجموعه جدید ممکن نشد.';
+        newClubStatusEl.hidden = false;
+      }
+      showToast({ type: 'error', message: err?.message || 'ثبت درخواست مجموعه جدید ممکن نشد.' });
+    } finally {
+      newClubSubmitting = false;
+      setButtonLoading(newClubSubmitBtn, false);
+    }
   });
 
   void renderRequests();

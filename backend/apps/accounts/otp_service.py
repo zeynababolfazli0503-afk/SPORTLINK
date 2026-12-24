@@ -23,6 +23,7 @@ from apps.accounts.otp_tokens import (
     verify_otp_hash,
     verify_otp_proof_token,
 )
+from apps.accounts.sms_provider import SmsDeliveryError, get_configured_sms_provider
 from apps.core.validators import validate_iranian_mobile, validate_otp_code
 
 logger = logging.getLogger("sportlink.otp")
@@ -47,14 +48,25 @@ class OtpVerifyOutcome:
 
 
 def deliver_otp_code(*, mobile: str, purpose: str, code: str) -> None:
-    mode = getattr(settings, "OTP_DELIVERY_MODE", "console")
-    # Never log the OTP code or the full mobile number. Console mode is a
-    # delivery queue, not a secret log: operators/integration tests must obtain
-    # the code through the provider or an isolated test hook.
-    if mode == "console":
-        logger.info("SPORTLINK OTP queued [console mode] [%s] mobile=***%s", purpose, mobile[-4:])
+    """Dispatch an OTP via the configured SMS provider without logging sensitive data."""
+    provider = get_configured_sms_provider()
+    provider.send_otp(mobile=mobile, code=code, purpose=purpose)
+
+
+def _rollback_undelivered_otp(otp_id: object) -> None:
+    if not otp_id:
         return
-    logger.info("SPORTLINK SMS OTP dispatched [%s] mobile=***%s", purpose, mobile[-4:])
+    try:
+        with connection.cursor() as cursor:
+            cursor.execute(
+                """
+                DELETE FROM otp_verifications
+                WHERE id = %s AND verified_at IS NULL
+                """,
+                [otp_id],
+            )
+    except Exception:
+        logger.exception("Failed to remove undelivered OTP row after SMS failure")
 
 
 def request_otp(*, raw_mobile: str, purpose: str) -> OtpRequestOutcome:
@@ -67,6 +79,7 @@ def request_otp(*, raw_mobile: str, purpose: str) -> OtpRequestOutcome:
     mobile = mob_check.normalized
 
     now = timezone.now()
+    inserted_otp_id: object = None
     with transaction.atomic():
         active_user = (
             User.objects.filter(mobile=mobile, deleted_at__isnull=True, is_active=True)
@@ -96,6 +109,7 @@ def request_otp(*, raw_mobile: str, purpose: str) -> OtpRequestOutcome:
                   AND created_at > %s
                 ORDER BY created_at DESC
                 LIMIT 1
+                FOR UPDATE
                 """,
                 [mobile, purpose, now - timedelta(seconds=OTP_RESEND_COOLDOWN_SECONDS)],
             )
@@ -139,6 +153,7 @@ def request_otp(*, raw_mobile: str, purpose: str) -> OtpRequestOutcome:
                     created_at
                 )
                 VALUES (%s, %s, %s::otp_purpose, %s, 0, %s, %s, %s)
+                RETURNING id
                 """,
                 [
                     user_id,
@@ -150,8 +165,19 @@ def request_otp(*, raw_mobile: str, purpose: str) -> OtpRequestOutcome:
                     now,
                 ],
             )
+            row = cursor.fetchone()
+            inserted_otp_id = row[0] if row else None
 
-    deliver_otp_code(mobile=mobile, purpose=purpose, code=code)
+    try:
+        deliver_otp_code(mobile=mobile, purpose=purpose, code=code)
+    except SmsDeliveryError as exc:
+        _rollback_undelivered_otp(inserted_otp_id)
+        raise OtpError(
+            "ارسال پیامک کد تأیید در حال حاضر ممکن نیست. لطفاً کمی بعد دوباره تلاش کنید.",
+            status_code=503,
+            code=exc.code or "sms_delivery_failed",
+        ) from exc
+
     return OtpRequestOutcome(
         mobile=mobile,
         purpose=purpose,

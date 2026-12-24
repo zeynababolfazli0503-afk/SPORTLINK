@@ -15,10 +15,15 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import hashlib
+import logging
 import math
 import threading
 import time
 from typing import Protocol
+
+logger = logging.getLogger("sportlink.rate_limit")
+
+FAIL_CLOSED_RETRY_AFTER_SECONDS = 30
 
 
 class CacheLike(Protocol):
@@ -39,6 +44,7 @@ class RateLimitDecision:
     allowed: bool
     remaining: int
     retry_after_seconds: int
+    unavailable: bool = False
 
 
 AUTH_RATE_LIMITS: dict[str, tuple[RateLimitRule, RateLimitRule]] = {
@@ -77,6 +83,10 @@ AUTH_RATE_LIMITS: dict[str, tuple[RateLimitRule, RateLimitRule]] = {
     "management_request_create": (
         RateLimitRule(scope="mgmt_req_ip", limit=10, window_seconds=900),
         RateLimitRule(scope="mgmt_req_user", limit=5, window_seconds=900),
+    ),
+    "club_registration_create": (
+        RateLimitRule(scope="club_reg_ip", limit=8, window_seconds=900),
+        RateLimitRule(scope="club_reg_user", limit=4, window_seconds=3600),
     ),
     "contact_create": (
         RateLimitRule(scope="contact_ip", limit=10, window_seconds=900),
@@ -118,42 +128,125 @@ def _parse_bucket(raw: object, now: float, window_seconds: int) -> tuple[int, fl
     return 0, now + window_seconds
 
 
+def _check_rate_limit_atomic(
+    *,
+    cache_backend: CacheLike,
+    rule: RateLimitRule,
+    key: str,
+    current: float,
+) -> RateLimitDecision:
+    """Multi-worker safe fixed-window counter using cache `add` + `incr`."""
+    bucket = int(current // rule.window_seconds)
+    bucket_end = (bucket + 1) * rule.window_seconds
+    ttl = max(1, int(math.ceil(bucket_end - current)))
+    counter_key = f"{key}:{bucket}"
+
+    add_fn = getattr(cache_backend, "add")
+    incr_fn = getattr(cache_backend, "incr")
+
+    if add_fn(counter_key, 1, timeout=ttl):
+        return RateLimitDecision(
+            allowed=True,
+            remaining=max(0, rule.limit - 1),
+            retry_after_seconds=0,
+        )
+
+    try:
+        count = int(incr_fn(counter_key))
+    except ValueError:
+        # Key expired between add() and incr(); re-create cleanly.
+        if add_fn(counter_key, 1, timeout=ttl):
+            return RateLimitDecision(
+                allowed=True,
+                remaining=max(0, rule.limit - 1),
+                retry_after_seconds=0,
+            )
+        count = int(cache_backend.get(counter_key) or 1)
+
+    if count > rule.limit:
+        return RateLimitDecision(
+            allowed=False,
+            remaining=0,
+            retry_after_seconds=ttl,
+        )
+    return RateLimitDecision(
+        allowed=True,
+        remaining=max(0, rule.limit - count),
+        retry_after_seconds=0,
+    )
+
+
 def check_rate_limit(
     *,
     cache_backend: CacheLike,
     rule: RateLimitRule,
     subject: str,
     now: float | None = None,
+    fail_closed: bool = True,
 ) -> RateLimitDecision:
-    """Atomically increment and evaluate a single fixed-window counter."""
+    """Increment and evaluate a fixed-window counter safely across single or multi-worker caches."""
     current = time.time() if now is None else float(now)
     key = build_hashed_rate_key(rule.scope, subject)
 
-    with _PROCESS_LOCK:
-        count, reset_at = _parse_bucket(cache_backend.get(key), current, rule.window_seconds)
-        if count >= rule.limit:
-            retry_after = max(1, int(math.ceil(reset_at - current)))
+    try:
+        supports_atomic = callable(getattr(cache_backend, "add", None)) and callable(
+            getattr(cache_backend, "incr", None)
+        )
+        if supports_atomic:
+            return _check_rate_limit_atomic(
+                cache_backend=cache_backend,
+                rule=rule,
+                key=key,
+                current=current,
+            )
+
+        with _PROCESS_LOCK:
+            count, reset_at = _parse_bucket(cache_backend.get(key), current, rule.window_seconds)
+            if count >= rule.limit:
+                retry_after = max(1, int(math.ceil(reset_at - current)))
+                return RateLimitDecision(
+                    allowed=False,
+                    remaining=0,
+                    retry_after_seconds=retry_after,
+                )
+
+            next_count = count + 1
+            ttl = max(1, int(math.ceil(reset_at - current)))
+            cache_backend.set(key, {"count": next_count, "reset_at": reset_at}, timeout=ttl)
+            return RateLimitDecision(
+                allowed=True,
+                remaining=max(0, rule.limit - next_count),
+                retry_after_seconds=0,
+            )
+    except Exception:
+        logger.exception("Rate limit cache backend error for scope=%s", rule.scope)
+        if fail_closed:
             return RateLimitDecision(
                 allowed=False,
                 remaining=0,
-                retry_after_seconds=retry_after,
+                retry_after_seconds=FAIL_CLOSED_RETRY_AFTER_SECONDS,
+                unavailable=True,
             )
-
-        next_count = count + 1
-        ttl = max(1, int(math.ceil(reset_at - current)))
-        cache_backend.set(key, {"count": next_count, "reset_at": reset_at}, timeout=ttl)
-        return RateLimitDecision(
-            allowed=True,
-            remaining=max(0, rule.limit - next_count),
-            retry_after_seconds=0,
-        )
+        raise
 
 
-def reset_rate_limit(*, cache_backend: CacheLike, rule: RateLimitRule, subject: str) -> None:
+def reset_rate_limit(
+    *,
+    cache_backend: CacheLike,
+    rule: RateLimitRule,
+    subject: str,
+    now: float | None = None,
+) -> None:
     """Clear a specific counter (e.g. identifier bucket after successful password login)."""
     key = build_hashed_rate_key(rule.scope, subject)
+    current = time.time() if now is None else float(now)
+    bucket = int(current // rule.window_seconds)
     with _PROCESS_LOCK:
-        cache_backend.delete(key)
+        try:
+            cache_backend.delete(key)
+            cache_backend.delete(f"{key}:{bucket}")
+        except Exception:
+            logger.exception("Failed to clear rate limit key for scope=%s", rule.scope)
 
 
 def enforce_auth_rate_limit(

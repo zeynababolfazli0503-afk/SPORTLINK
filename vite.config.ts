@@ -1,7 +1,6 @@
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'node:url';
-import react from '@vitejs/plugin-react';
 import { defineConfig } from 'vite';
 
 const projectDir = path.dirname(fileURLToPath(import.meta.url));
@@ -9,8 +8,11 @@ const projectDir = path.dirname(fileURLToPath(import.meta.url));
 function getHtmlInputs() {
   const inputs: Record<string, string> = {
     main: path.resolve(projectDir, 'index.html'),
-    react: path.resolve(projectDir, 'react.html'),
   };
+  const adminEntry = path.resolve(projectDir, 'admin/index.html');
+  if (fs.existsSync(adminEntry)) {
+    inputs.admin = adminEntry;
+  }
   const pagesDir = path.resolve(projectDir, 'pages');
   if (fs.existsSync(pagesDir)) {
     for (const file of fs.readdirSync(pagesDir)) {
@@ -50,7 +52,6 @@ export default defineConfig(() => {
   return {
     appType: 'mpa',
     plugins: [
-      react(),
       {
         name: 'sportlink-mpa-fallback',
         transformIndexHtml(html) {
@@ -114,6 +115,35 @@ export default defineConfig(() => {
                 next(error);
               }
             };
+            const adminDir = path.resolve(projectDir, 'admin');
+            if (urlPath === '/admin') {
+              res.statusCode = 302;
+              res.setHeader('Location', '/admin/');
+              res.end();
+              return;
+            }
+            if (urlPath === '/admin/' || urlPath === '/admin/index.html') {
+              req.url = '/admin/index.html';
+              next();
+              return;
+            }
+            if (urlPath.startsWith('/admin/')) {
+              let decodedAdminPath = urlPath;
+              try {
+                decodedAdminPath = decodeURIComponent(urlPath);
+              } catch {
+                await sendNotFound();
+                return;
+              }
+              const target = path.resolve(projectDir, decodedAdminPath.slice(1));
+              if (target.startsWith(adminDir + path.sep) && fs.existsSync(target) && fs.statSync(target).isFile()) {
+                next();
+                return;
+              }
+              await sendNotFound();
+              return;
+            }
+
             const pagesDir = path.resolve(projectDir, 'pages');
             if (
               urlPath !== '/' &&
@@ -124,6 +154,7 @@ export default defineConfig(() => {
               !urlPath.startsWith('/src/') &&
               !urlPath.startsWith('/assets/') &&
               !urlPath.startsWith('/pages/') &&
+              !urlPath.startsWith('/admin/') &&
               !urlPath.startsWith('/api/') &&
               !path.extname(urlPath)
             ) {

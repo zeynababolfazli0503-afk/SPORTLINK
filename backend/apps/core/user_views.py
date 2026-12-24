@@ -35,12 +35,14 @@ from apps.core.user_services import (
     clear_all_user_notifications,
     clear_compare_clubs,
     clear_user_avatar,
+    create_club_registration_request,
     create_club_report,
     create_contact_message,
     create_management_request,
     delete_user_notification,
     get_user_compare,
     get_user_favorites,
+    list_user_club_registrations,
     list_user_management_requests,
     list_user_notifications,
     list_user_reports,
@@ -442,6 +444,41 @@ def user_management_requests_view(request: Request) -> Response:
         {
             "detail": "درخواست مدیریت باشگاه با موفقیت ثبت شد.",
             "request": record,
+        },
+        status=status.HTTP_201_CREATED,
+    )
+
+
+@csrf_enforced
+@api_view(["GET", "POST"])
+@permission_classes([IsAuthenticatedActive])
+def user_club_registrations_view(request: Request) -> Response:
+    """List caller's submitted new clubs or create a pending club registration request."""
+    user_id = str(request.user.id)
+    if request.method == "GET":
+        results = list_user_club_registrations(user_id)
+        return Response({"count": len(results), "results": results}, status=status.HTTP_200_OK)
+
+    limit = enforce_auth_rate_limit(
+        action="club_registration_create",
+        ip_address=get_client_ip(request),
+        subject=user_id,
+    )
+    if not limit.allowed:
+        return _rate_limited_response(limit.retry_after_seconds)
+
+    if not isinstance(request.data, dict):
+        return Response({"detail": "بدنه درخواست نامعتبر است.", "code": "invalid_body"}, status=400)
+
+    try:
+        record = create_club_registration_request(user_id, request.data)
+    except UserFeatureError as exc:
+        return _feature_error_response(exc)
+
+    return Response(
+        {
+            "detail": "درخواست ثبت مجموعه جدید با موفقیت ارسال شد و پس از بررسی مدیر سامانه منتشر می‌شود.",
+            "club_registration": record,
         },
         status=status.HTTP_201_CREATED,
     )

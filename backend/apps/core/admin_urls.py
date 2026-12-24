@@ -1,6 +1,6 @@
 """URL routing for Admin Panel endpoints (`/api/panel/*`)."""
 
-from django.urls import path
+from django.urls import include, path
 
 from apps.core.admin_views import (
     admin_activity_logs_view,
@@ -64,4 +64,5 @@ urlpatterns = [
     path("analytics/", admin_analytics_view, name="panel-analytics"),
     path("settings/", admin_settings_view, name="panel-settings"),
     path("activity-logs/", admin_activity_logs_view, name="panel-activity-logs"),
+    path("super/", include("apps.core.super_admin_urls")),
 ]

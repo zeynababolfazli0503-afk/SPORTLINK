@@ -5,7 +5,7 @@
 import { CATEGORIES, SPORTS, formatNumberFa } from '../data.js';
 import { getPublishedClubs } from '../storage.js';
 import { fetchCatalogCategories, fetchCatalogSports } from '../api/catalog.js';
-import { isSportFavorite, toggleSportFavorite } from '../favorites.js';
+import { isSportFavorite, toggleSportFavoriteAsync } from '../favorites.js';
 import { getQueryParam, updateQueryParams } from '../router.js';
 import { escapeHtml, showToast } from '../components/ui.js';
 
@@ -48,7 +48,7 @@ export function initSportsPage() {
     statusEl.innerHTML = `
       <div class="state-box" style="margin-bottom:1.5rem;">
         <h3>بارگذاری اطلاعات از سرور ممکن نشد</h3>
-        <p>${escapeHtml(message || 'داده‌های محلی نمایش داده می‌شوند.')}</p>
+        <p>${escapeHtml(message || 'خطا در برقراری ارتباط با سرور. لطفاً دوباره تلاش کنید.')}</p>
         <button type="button" class="btn btn-primary btn-sm" id="sports-retry-btn">تلاش دوباره</button>
       </div>
     `;
@@ -170,16 +170,31 @@ export function initSportsPage() {
     gridContainer.innerHTML = htmlBlocks;
 
     gridContainer.querySelectorAll('.js-fav-sport-btn').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        const res = toggleSportFavorite(btn.dataset.sportId);
-        btn.classList.toggle('is-active', res.added);
-        btn.setAttribute('aria-pressed', String(res.added));
-        const svg = btn.querySelector('svg');
-        if (svg) svg.setAttribute('fill', res.added ? 'currentColor' : 'none');
-        showToast({
-          type: 'success',
-          message: res.added ? 'رشته ورزشی به علاقه‌مندی‌ها اضافه شد.' : 'رشته ورزشی از علاقه‌مندی‌ها حذف شد.',
-        });
+      btn.addEventListener('click', async () => {
+        if (btn.disabled) return;
+        btn.disabled = true;
+        try {
+          const res = await toggleSportFavoriteAsync(btn.dataset.sportId);
+          btn.classList.toggle('is-active', res.added);
+          btn.setAttribute('aria-pressed', String(res.added));
+          btn.setAttribute(
+            'aria-label',
+            `${res.added ? 'حذف رشته از علاقه‌مندی‌ها: ' : 'افزودن رشته به علاقه‌مندی‌ها: '}${btn.closest('.club-card')?.querySelector('.club-card-title a')?.textContent || ''}`
+          );
+          const svg = btn.querySelector('svg');
+          if (svg) svg.setAttribute('fill', res.added ? 'currentColor' : 'none');
+          showToast({
+            type: 'success',
+            message: res.added ? 'رشته ورزشی به علاقه‌مندی‌ها اضافه شد.' : 'رشته ورزشی از علاقه‌مندی‌ها حذف شد.',
+          });
+        } catch (error) {
+          showToast({
+            type: 'error',
+            message: error?.message || 'به‌روزرسانی علاقه‌مندی ممکن نشد.',
+          });
+        } finally {
+          btn.disabled = false;
+        }
       });
     });
   };
@@ -196,11 +211,14 @@ export function initSportsPage() {
       usingApi = true;
       setStatus('ready');
     } catch (error) {
-      categories = CATEGORIES;
-      sports = SPORTS;
-      localClubs = getPublishedClubs();
-      usingApi = false;
+      categories = [];
+      sports = [];
+      localClubs = [];
+      usingApi = true;
       setStatus('error', error?.message);
+      if (tabsEl) tabsEl.innerHTML = '';
+      if (gridContainer) gridContainer.innerHTML = '';
+      return;
     }
     renderTabs();
     renderCategoriesAndSports();
