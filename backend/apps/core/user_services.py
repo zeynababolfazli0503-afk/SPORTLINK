@@ -915,6 +915,7 @@ def _serialize_report(row_dict: Mapping[str, Any]) -> dict[str, Any]:
         "category": cat,
         "category_label": REPORT_CATEGORY_LABELS.get(cat, cat),
         "description": str(row_dict["description"]),
+        "evidence_file_id": str(row_dict["evidence_file_id"]) if row_dict.get("evidence_file_id") is not None else None,
         "evidence_name": str(row_dict.get("evidence_name") or ""),
         "status": st,
         "status_label": REPORT_STATUS_LABELS.get(st, st),
@@ -935,6 +936,7 @@ def list_user_reports(user_id: str) -> list[dict[str, Any]]:
               c.legacy_key AS club_legacy_key,
               r.category,
               r.description,
+              r.evidence_file_id,
               r.evidence_name,
               r.status,
               r.admin_reply,
@@ -959,6 +961,27 @@ def create_club_report(user_id: str, data: Mapping[str, Any]) -> dict[str, Any]:
     if not desc_res.valid:
         raise UserFeatureError(desc_res.message, status_code=400, code="invalid_description", field="description")
 
+    evidence_file_id: str | None = None
+    evidence_name = ""
+    raw_evidence_id = data.get("evidence_file_id")
+    if raw_evidence_id is not None and str(raw_evidence_id).strip() != "":
+        from apps.core.file_services import verify_owned_private_attachment
+        from apps.core.storage import StorageError
+
+        try:
+            evidence_file_id, evidence_name = verify_owned_private_attachment(
+                file_id=str(raw_evidence_id),
+                user_id=str(user_id),
+                expected_purpose="report_evidence",
+            )
+        except StorageError as exc:
+            raise UserFeatureError(
+                exc.message,
+                status_code=exc.status_code,
+                code=exc.code,
+                field="evidence_file_id",
+            ) from exc
+
     with connection.cursor() as cursor:
         cursor.execute(
             """
@@ -971,10 +994,10 @@ def create_club_report(user_id: str, data: Mapping[str, Any]) -> dict[str, Any]:
               evidence_name,
               status
             )
-            VALUES (%s, %s, %s, %s, NULL, '', 'submitted')
-            RETURNING id, club_id, category, description, evidence_name, status, admin_reply, submitted_at, reviewed_at
+            VALUES (%s, %s, %s, %s, %s, %s, 'submitted')
+            RETURNING id, club_id, category, description, evidence_file_id, evidence_name, status, admin_reply, submitted_at, reviewed_at
             """,
-            [club_uuid, str(user_id), category, desc_res.normalized],
+            [club_uuid, str(user_id), category, desc_res.normalized, evidence_file_id, evidence_name[:255]],
         )
         row = cursor.fetchone()
         columns = [col[0] for col in cursor.description]
@@ -997,6 +1020,7 @@ def _serialize_management_request(row_dict: Mapping[str, Any]) -> dict[str, Any]
         "applicant_first_name": str(row_dict["applicant_first_name"]),
         "applicant_last_name": str(row_dict["applicant_last_name"]),
         "applicant_mobile": str(row_dict["applicant_mobile"]),
+        "document_file_id": str(row_dict["document_file_id"]) if row_dict.get("document_file_id") is not None else None,
         "document_name": str(row_dict.get("document_name") or ""),
         "status": st,
         "status_label": MANAGEMENT_STATUS_LABELS.get(st, st),
@@ -1017,6 +1041,7 @@ def list_user_management_requests(user_id: str) -> list[dict[str, Any]]:
               mr.applicant_first_name,
               mr.applicant_last_name,
               mr.applicant_mobile,
+              mr.document_file_id,
               mr.document_name,
               mr.status,
               mr.review_reason,
@@ -1064,6 +1089,27 @@ def create_management_request(user_id: str, data: Mapping[str, Any]) -> dict[str
     club_uuid: str | None = None
     if raw_club_id is not None and str(raw_club_id).strip() != "":
         club_uuid, _ = resolve_published_club_id(raw_club_id)
+
+    document_file_id: str | None = None
+    document_name = ""
+    raw_doc_id = data.get("document_file_id")
+    if raw_doc_id is not None and str(raw_doc_id).strip() != "":
+        from apps.core.file_services import verify_owned_private_attachment
+        from apps.core.storage import StorageError
+
+        try:
+            document_file_id, document_name = verify_owned_private_attachment(
+                file_id=str(raw_doc_id),
+                user_id=str(user_id),
+                expected_purpose="management_document",
+            )
+        except StorageError as exc:
+            raise UserFeatureError(
+                exc.message,
+                status_code=exc.status_code,
+                code=exc.code,
+                field="document_file_id",
+            ) from exc
 
     try:
         with transaction.atomic():
@@ -1114,7 +1160,7 @@ def create_management_request(user_id: str, data: Mapping[str, Any]) -> dict[str
                       document_name,
                       status
                     )
-                    VALUES (%s, %s, %s, %s, %s, %s, NULL, '', 'pending')
+                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, 'pending')
                     RETURNING
                       id,
                       club_id,
@@ -1122,6 +1168,7 @@ def create_management_request(user_id: str, data: Mapping[str, Any]) -> dict[str
                       applicant_first_name,
                       applicant_last_name,
                       applicant_mobile,
+                      document_file_id,
                       document_name,
                       status,
                       review_reason,
@@ -1135,6 +1182,8 @@ def create_management_request(user_id: str, data: Mapping[str, Any]) -> dict[str
                         ln.normalized,
                         mob.normalized,
                         club_name_res.normalized,
+                        document_file_id,
+                        document_name[:255],
                     ],
                 )
                 row = cursor.fetchone()
@@ -1414,6 +1463,13 @@ def create_club_registration_request(user_id: str, data: Mapping[str, Any]) -> d
                         field="club_type",
                     )
                 club_type_id, club_type_name = int(type_row[0]), str(type_row[1])
+
+                # Serialize concurrent submissions for the same city+neighborhood+name;
+                # `clubs` has no partial unique index preventing duplicate pending rows.
+                cursor.execute(
+                    "SELECT pg_advisory_xact_lock(hashtext(%s))",
+                    [f"sportlink:club_reg:{city_id}:{neighborhood_id}:{name_res.normalized.lower()}"],
+                )
 
                 cursor.execute(
                     """

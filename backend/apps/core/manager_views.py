@@ -18,6 +18,11 @@ from rest_framework.response import Response
 from apps.accounts.permissions import IsClubManager, get_client_ip
 from apps.accounts.rate_limit import enforce_auth_rate_limit
 from apps.accounts.views import csrf_enforced
+from apps.core.file_services import (
+    add_club_image_upload,
+    cleanup_orphaned_club_image_file,
+    lookup_club_image_storage_ref,
+)
 from apps.core.manager_services import (
     ManagerFeatureError,
     create_managed_club_change_request,
@@ -34,6 +39,7 @@ from apps.core.manager_services import (
     update_managed_club_info,
     update_managed_club_sports_facilities,
 )
+from apps.core.storage import StorageError, UPLOAD_POLICIES
 
 
 def _manager_error_response(exc: ManagerFeatureError) -> Response:
@@ -46,8 +52,19 @@ def _manager_error_response(exc: ManagerFeatureError) -> Response:
     return Response(payload, status=exc.status_code)
 
 
-def _rate_limited_response(retry_after_seconds: int) -> Response:
+def _rate_limited_response(retry_after_seconds: int, *, unavailable: bool = False) -> Response:
     wait = max(1, int(retry_after_seconds))
+    if unavailable:
+        response = Response(
+            {
+                "detail": "سرویس کنترل درخواست‌ها موقتاً در دسترس نیست. لطفاً کمی بعد دوباره تلاش کنید.",
+                "code": "rate_limit_unavailable",
+                "retry_after_seconds": wait,
+            },
+            status=status.HTTP_503_SERVICE_UNAVAILABLE,
+        )
+        response["Retry-After"] = str(wait)
+        return response
     response = Response(
         {
             "detail": f"تعداد درخواست‌ها بیش از حد مجاز است. لطفاً {wait} ثانیه دیگر تلاش کنید.",
@@ -86,7 +103,7 @@ def manager_club_view(request: Request) -> Response:
         subject=user_id,
     )
     if not limit.allowed:
-        return _rate_limited_response(limit.retry_after_seconds)
+        return _rate_limited_response(limit.retry_after_seconds, unavailable=limit.unavailable)
 
     if not isinstance(request.data, dict):
         return Response({"detail": "بدنه درخواست نامعتبر است.", "code": "invalid_body"}, status=400)
@@ -116,7 +133,7 @@ def manager_club_sports_facilities_view(request: Request) -> Response:
         subject=user_id,
     )
     if not limit.allowed:
-        return _rate_limited_response(limit.retry_after_seconds)
+        return _rate_limited_response(limit.retry_after_seconds, unavailable=limit.unavailable)
 
     if not isinstance(request.data, dict):
         return Response({"detail": "بدنه درخواست نامعتبر است.", "code": "invalid_body"}, status=400)
@@ -146,7 +163,7 @@ def manager_club_hours_view(request: Request) -> Response:
         subject=user_id,
     )
     if not limit.allowed:
-        return _rate_limited_response(limit.retry_after_seconds)
+        return _rate_limited_response(limit.retry_after_seconds, unavailable=limit.unavailable)
 
     if not isinstance(request.data, dict):
         return Response({"detail": "بدنه درخواست نامعتبر است.", "code": "invalid_body"}, status=400)
@@ -168,7 +185,7 @@ def manager_club_hours_view(request: Request) -> Response:
 @api_view(["GET", "POST"])
 @permission_classes([IsClubManager])
 def manager_club_images_view(request: Request) -> Response:
-    """List club images or reject binary uploads safely when storage is unconfigured."""
+    """List club images or upload a new verified image when Object Storage is ready."""
     user_id = str(request.user.id)
     if request.method == "GET":
         try:
@@ -184,12 +201,68 @@ def manager_club_images_view(request: Request) -> Response:
             status=status.HTTP_200_OK,
         )
 
+    if not getattr(settings, "CLUB_IMAGE_STORAGE_CONFIGURED", False):
+        return Response(
+            {
+                "detail": "زیرساخت ذخیره‌سازی امن فایل (Object Storage) و پردازش تصویر هنوز پیکربندی نشده است؛ بارگذاری تصویر جدید در حال حاضر غیرفعال است.",
+                "code": "storage_not_configured",
+            },
+            status=status.HTTP_501_NOT_IMPLEMENTED,
+        )
+
+    limit = enforce_auth_rate_limit(
+        action="club_image_upload",
+        ip_address=get_client_ip(request),
+        subject=user_id,
+    )
+    if not limit.allowed:
+        return _rate_limited_response(limit.retry_after_seconds, unavailable=limit.unavailable)
+
+    try:
+        club = get_managed_club_for_user(user_id)
+    except ManagerFeatureError as exc:
+        return _manager_error_response(exc)
+
+    uploaded = request.FILES.get("file")
+    if uploaded is None:
+        return Response(
+            {"detail": "هیچ فایل تصویری برای گالری ارسال نشده است.", "code": "missing_file"},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+
+    max_bytes = UPLOAD_POLICIES["club_image"].max_bytes
+    if int(getattr(uploaded, "size", 0) or 0) > max_bytes:
+        max_mb = max(1, max_bytes // (1024 * 1024))
+        return Response(
+            {"detail": f"حجم تصویر باشگاه نباید بیشتر از {max_mb} مگابایت باشد.", "code": "file_too_large"},
+            status=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+        )
+
+    alt_text = str(request.data.get("alt_text") or "").strip()[:200]
+    raw_primary = request.data.get("is_primary")
+    make_primary = str(raw_primary).strip().lower() in {"1", "true", "yes", "on"} if raw_primary is not None else False
+    content = uploaded.read(max_bytes + 1)
+
+    try:
+        image = add_club_image_upload(
+            club_id=club["id"],
+            user_id=user_id,
+            user_role=str(getattr(request.user, "role", "")),
+            filename=str(getattr(uploaded, "name", "") or "club-image"),
+            declared_mime_type=str(getattr(uploaded, "content_type", "") or ""),
+            content=content,
+            alt_text=alt_text,
+            make_primary=make_primary,
+        )
+    except StorageError as exc:
+        return Response({"detail": exc.message, "code": exc.code}, status=exc.status_code)
+
     return Response(
         {
-            "detail": "زیرساخت ذخیره‌سازی امن فایل (Object Storage) و پردازش تصویر هنوز پیکربندی نشده است؛ بارگذاری تصویر جدید در حال حاضر غیرفعال است.",
-            "code": "storage_not_configured",
+            "detail": "تصویر با موفقیت به گالری باشگاه اضافه شد.",
+            "image": image,
         },
-        status=status.HTTP_501_NOT_IMPLEMENTED,
+        status=status.HTTP_201_CREATED,
     )
 
 
@@ -235,11 +308,17 @@ def manager_club_image_primary_view(request: Request, image_id: str) -> Response
 @api_view(["DELETE"])
 @permission_classes([IsClubManager])
 def manager_club_image_delete_view(request: Request, image_id: str) -> Response:
-    """Delete an existing club image (refuses deleting the last remaining image)."""
+    """Delete an existing club image and clean up its unreferenced remote file."""
+    user_id = str(request.user.id)
+    file_id: str | None = None
+    storage_key: str | None = None
     try:
-        images = delete_managed_club_image(str(request.user.id), image_id)
+        club = get_managed_club_for_user(user_id)
+        file_id, storage_key = lookup_club_image_storage_ref(club_id=club["id"], image_id=image_id)
+        images = delete_managed_club_image(user_id, image_id)
     except ManagerFeatureError as exc:
         return _manager_error_response(exc)
+    cleanup_orphaned_club_image_file(file_id=file_id, storage_key=storage_key)
     return Response(
         {
             "detail": "تصویر با موفقیت حذف شد.",
@@ -268,7 +347,7 @@ def manager_change_requests_view(request: Request) -> Response:
         subject=user_id,
     )
     if not limit.allowed:
-        return _rate_limited_response(limit.retry_after_seconds)
+        return _rate_limited_response(limit.retry_after_seconds, unavailable=limit.unavailable)
 
     if not isinstance(request.data, dict):
         return Response({"detail": "بدنه درخواست نامعتبر است.", "code": "invalid_body"}, status=400)

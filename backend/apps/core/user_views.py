@@ -27,6 +27,8 @@ from apps.accounts.permissions import (
 from apps.accounts.rate_limit import enforce_auth_rate_limit
 from apps.accounts.serializers import UserPublicSerializer
 from apps.accounts.views import csrf_enforced
+from apps.core.file_services import remove_user_avatar, replace_user_avatar
+from apps.core.storage import StorageError, UPLOAD_POLICIES
 from apps.core.user_services import (
     UserFeatureError,
     add_compare_club,
@@ -34,7 +36,6 @@ from apps.core.user_services import (
     add_favorite_sport,
     clear_all_user_notifications,
     clear_compare_clubs,
-    clear_user_avatar,
     create_club_registration_request,
     create_club_report,
     create_contact_message,
@@ -67,8 +68,19 @@ def _feature_error_response(exc: UserFeatureError) -> Response:
     return Response(payload, status=exc.status_code)
 
 
-def _rate_limited_response(retry_after_seconds: int) -> Response:
+def _rate_limited_response(retry_after_seconds: int, *, unavailable: bool = False) -> Response:
     wait = max(1, int(retry_after_seconds))
+    if unavailable:
+        response = Response(
+            {
+                "detail": "سرویس کنترل درخواست‌ها موقتاً در دسترس نیست. لطفاً کمی بعد دوباره تلاش کنید.",
+                "code": "rate_limit_unavailable",
+                "retry_after_seconds": wait,
+            },
+            status=status.HTTP_503_SERVICE_UNAVAILABLE,
+        )
+        response["Retry-After"] = str(wait)
+        return response
     response = Response(
         {
             "detail": f"تعداد درخواست‌ها بیش از حد مجاز است. لطفاً {wait} ثانیه دیگر دوباره تلاش کنید.",
@@ -107,7 +119,7 @@ def user_profile_view(request: Request) -> Response:
         subject=str(request.user.id),
     )
     if not limit.allowed:
-        return _rate_limited_response(limit.retry_after_seconds)
+        return _rate_limited_response(limit.retry_after_seconds, unavailable=limit.unavailable)
 
     try:
         payload = parse_profile_update(request.data)
@@ -129,17 +141,19 @@ def user_profile_view(request: Request) -> Response:
 @api_view(["POST", "DELETE"])
 @permission_classes([IsAuthenticatedActive])
 def user_avatar_view(request: Request) -> Response:
-    """Clear avatar metadata or reject binary upload safely when storage is unavailable."""
+    """Upload a verified user avatar (when storage is ready) or clear avatar metadata cleanly."""
+    user_id = str(request.user.id)
     if request.method == "DELETE":
         try:
-            clear_user_avatar(str(request.user.id))
-        except UserFeatureError as exc:
-            return _feature_error_response(exc)
+            result = remove_user_avatar(user_id=user_id)
+        except StorageError as exc:
+            return Response({"detail": exc.message, "code": exc.code}, status=exc.status_code)
 
         fresh_user = _reload_active_user(request.user.id)
         return Response(
             {
                 "detail": "تصویر پروفایل حذف شد.",
+                "remote_deleted": result["remote_deleted"],
                 "user": UserPublicSerializer(fresh_user).data,
             },
             status=status.HTTP_200_OK,
@@ -154,12 +168,47 @@ def user_avatar_view(request: Request) -> Response:
             status=status.HTTP_501_NOT_IMPLEMENTED,
         )
 
+    limit = enforce_auth_rate_limit(
+        action="avatar_upload",
+        ip_address=get_client_ip(request),
+        subject=user_id,
+    )
+    if not limit.allowed:
+        return _rate_limited_response(limit.retry_after_seconds, unavailable=limit.unavailable)
+
+    uploaded = request.FILES.get("file")
+    if uploaded is None:
+        return Response(
+            {"detail": "هیچ فایل تصویری برای پروفایل ارسال نشده است.", "code": "missing_file"},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+
+    max_bytes = UPLOAD_POLICIES["avatar"].max_bytes
+    if int(getattr(uploaded, "size", 0) or 0) > max_bytes:
+        max_mb = max(1, max_bytes // (1024 * 1024))
+        return Response(
+            {"detail": f"حجم تصویر پروفایل نباید بیشتر از {max_mb} مگابایت باشد.", "code": "file_too_large"},
+            status=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+        )
+
+    content = uploaded.read(max_bytes + 1)
+    try:
+        replace_user_avatar(
+            user_id=user_id,
+            filename=str(getattr(uploaded, "name", "") or "avatar"),
+            declared_mime_type=str(getattr(uploaded, "content_type", "") or ""),
+            content=content,
+        )
+    except StorageError as exc:
+        return Response({"detail": exc.message, "code": exc.code}, status=exc.status_code)
+
+    fresh_user = _reload_active_user(request.user.id)
     return Response(
         {
-            "detail": "پیکربندی آپلود تصویر پروفایل تکمیل نشده است.",
-            "code": "storage_not_configured",
+            "detail": "تصویر پروفایل با موفقیت به‌روزرسانی شد.",
+            "user": UserPublicSerializer(fresh_user).data,
         },
-        status=status.HTTP_501_NOT_IMPLEMENTED,
+        status=status.HTTP_200_OK,
     )
 
 
@@ -395,7 +444,7 @@ def user_reports_view(request: Request) -> Response:
         subject=user_id,
     )
     if not limit.allowed:
-        return _rate_limited_response(limit.retry_after_seconds)
+        return _rate_limited_response(limit.retry_after_seconds, unavailable=limit.unavailable)
 
     if not isinstance(request.data, dict):
         return Response({"detail": "بدنه درخواست نامعتبر است.", "code": "invalid_body"}, status=400)
@@ -430,7 +479,7 @@ def user_management_requests_view(request: Request) -> Response:
         subject=user_id,
     )
     if not limit.allowed:
-        return _rate_limited_response(limit.retry_after_seconds)
+        return _rate_limited_response(limit.retry_after_seconds, unavailable=limit.unavailable)
 
     if not isinstance(request.data, dict):
         return Response({"detail": "بدنه درخواست نامعتبر است.", "code": "invalid_body"}, status=400)
@@ -465,7 +514,7 @@ def user_club_registrations_view(request: Request) -> Response:
         subject=user_id,
     )
     if not limit.allowed:
-        return _rate_limited_response(limit.retry_after_seconds)
+        return _rate_limited_response(limit.retry_after_seconds, unavailable=limit.unavailable)
 
     if not isinstance(request.data, dict):
         return Response({"detail": "بدنه درخواست نامعتبر است.", "code": "invalid_body"}, status=400)
@@ -503,7 +552,7 @@ def contact_message_create_view(request: Request) -> Response:
         subject=email_subject or None,
     )
     if not limit.allowed:
-        return _rate_limited_response(limit.retry_after_seconds)
+        return _rate_limited_response(limit.retry_after_seconds, unavailable=limit.unavailable)
 
     owner_id = str(request.user.id) if is_active_authenticated_user(request.user) else None
     try:

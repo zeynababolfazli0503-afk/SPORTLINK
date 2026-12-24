@@ -38,6 +38,11 @@ SMS_API_URL = ENV_CONFIG.sms_api_url
 SMS_API_KEY = ENV_CONFIG.sms_api_key
 SMS_SENDER_LINE = ENV_CONFIG.sms_sender_line
 SMS_TIMEOUT_SECONDS = ENV_CONFIG.sms_timeout_seconds
+SMS_AUTH_MODE = ENV_CONFIG.sms_auth_mode
+SMS_AUTH_HEADER_NAME = ENV_CONFIG.sms_auth_header_name
+SMS_PAYLOAD_MODE = ENV_CONFIG.sms_payload_mode
+SMS_SUCCESS_FIELD = ENV_CONFIG.sms_success_field
+SMS_MAX_RETRIES = ENV_CONFIG.sms_max_retries
 
 OBJECT_STORAGE_ENDPOINT = ENV_CONFIG.object_storage_endpoint
 OBJECT_STORAGE_BUCKET = ENV_CONFIG.object_storage_bucket
@@ -46,7 +51,9 @@ OBJECT_STORAGE_SECRET_ACCESS_KEY = ENV_CONFIG.object_storage_secret_access_key
 OBJECT_STORAGE_REGION = ENV_CONFIG.object_storage_region
 OBJECT_STORAGE_PUBLIC_BASE_URL = ENV_CONFIG.object_storage_public_base_url
 OBJECT_STORAGE_USE_SSL = ENV_CONFIG.object_storage_use_ssl
+OBJECT_STORAGE_SEND_ACL = ENV_CONFIG.object_storage_send_acl
 AVATAR_STORAGE_CONFIGURED = ENV_CONFIG.object_storage_configured
+CLUB_IMAGE_STORAGE_CONFIGURED = ENV_CONFIG.object_storage_configured
 
 CACHES = build_cache_config(ENV_CONFIG)
 

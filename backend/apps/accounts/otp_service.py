@@ -99,6 +99,12 @@ def request_otp(*, raw_mobile: str, purpose: str) -> OtpRequestOutcome:
             )
 
         with connection.cursor() as cursor:
+            # Serialize concurrent OTP requests for the same mobile+purpose;
+            # `SELECT ... FOR UPDATE` locks zero rows when no recent OTP exists.
+            cursor.execute(
+                "SELECT pg_advisory_xact_lock(hashtext(%s))",
+                [f"sportlink:otp_req:{mobile}:{purpose}"],
+            )
             cursor.execute(
                 """
                 SELECT created_at
@@ -202,6 +208,7 @@ def verify_otp_and_issue_token(*, raw_mobile: str, purpose: str, raw_code: str) 
     code = code_check.normalized
 
     now = timezone.now()
+    deferred_error: OtpError | None = None
     with transaction.atomic():
         with connection.cursor() as cursor:
             cursor.execute(
@@ -253,23 +260,27 @@ def verify_otp_and_issue_token(*, raw_mobile: str, purpose: str, raw_code: str) 
                     """,
                     [otp_id],
                 )
-                raise OtpError(
+                # Commit the failed-attempt increment by raising outside transaction.atomic().
+                deferred_error = OtpError(
                     "کد تأیید واردشده نادرست است.",
                     status_code=400,
                     code="otp_mismatch",
                 )
+            else:
+                proof_expires_at = now + timedelta(seconds=OTP_PROOF_TTL_SECONDS)
+                cursor.execute(
+                    """
+                    UPDATE otp_verifications
+                    SET attempt_count = attempt_count + 1,
+                        verified_at = %s,
+                        expires_at = %s
+                    WHERE id = %s
+                    """,
+                    [now, proof_expires_at, otp_id],
+                )
 
-            proof_expires_at = now + timedelta(seconds=OTP_PROOF_TTL_SECONDS)
-            cursor.execute(
-                """
-                UPDATE otp_verifications
-                SET attempt_count = attempt_count + 1,
-                    verified_at = %s,
-                    expires_at = %s
-                WHERE id = %s
-                """,
-                [now, proof_expires_at, otp_id],
-            )
+    if deferred_error is not None:
+        raise deferred_error
 
     proof_token = create_otp_proof_token(
         otp_id=str(otp_id),

@@ -909,8 +909,9 @@ def update_super_admin_club(actor: User, club_id: str, data: Mapping[str, Any]) 
                 if not isinstance(has_price_val, bool):
                     raise AdminPanelError("فیلد has_price باید boolean باشد.", field="has_price")
                 if not has_price_val:
+                    next_price_label = str(data.get("price_label") or "استعلام قیمت").strip()[:120] or "استعلام قیمت"
                     assignments.extend(["has_price = FALSE", "price_min_toman = NULL", "price_max_toman = NULL", "price_label = %s"])
-                    params.append(str(data.get("price_label") or "استعلام قیمت").strip()[:120] or "استعلام قیمت")
+                    params.append(next_price_label)
                 else:
                     pmin = _parse_optional_price(data.get("price_min_toman", cur_row[15]), field="price_min_toman")
                     pmax = _parse_optional_price(data.get("price_max_toman", cur_row[16]), field="price_max_toman")
@@ -921,10 +922,12 @@ def update_super_admin_club(actor: User, club_id: str, data: Mapping[str, Any]) 
                     plabel = str(data.get("price_label") or "").strip()[:120]
                     if not plabel:
                         plabel = f"{pmin:,} تا {pmax:,} تومان" if pmax is not None and pmax > pmin else f"{pmin:,} تومان"
+                    next_price_label = plabel
                     assignments.extend(["has_price = TRUE", "price_min_toman = %s", "price_max_toman = %s", "price_label = %s"])
                     params.extend([pmin, pmax, plabel])
-                changes["price"] = {"old": str(cur_row[17] or ""), "new": str(data.get("price_label") or has_price_val)}
+                changes["price"] = {"old": str(cur_row[17] or ""), "new": next_price_label}
 
+            had_updates = bool(assignments)
             if assignments:
                 assignments.append("updated_at = NOW()")
                 params.append(club_uuid)
@@ -934,6 +937,7 @@ def update_super_admin_club(actor: User, club_id: str, data: Mapping[str, Any]) 
                 )
 
             if "sport_ids" in data:
+                had_updates = True
                 sport_ids = data.get("sport_ids")
                 if not isinstance(sport_ids, list):
                     raise AdminPanelError("فهرست رشته‌ها باید آرایه باشد.", field="sport_ids")
@@ -956,13 +960,14 @@ def update_super_admin_club(actor: User, club_id: str, data: Mapping[str, Any]) 
                     )
                 changes["sport_ids"] = clean_sports
 
-            cursor.execute(
-                """
-                INSERT INTO club_edit_history (club_id, actor_user_id, edit_type, detail)
-                VALUES (%s, %s, 'instant', %s)
-                """,
-                [club_uuid, str(actor.id), "ویرایش اطلاعات باشگاه توسط مدیر کل"],
-            )
+            if had_updates:
+                cursor.execute(
+                    """
+                    INSERT INTO club_edit_history (club_id, actor_user_id, edit_type, detail)
+                    VALUES (%s, %s, 'instant', %s)
+                    """,
+                    [club_uuid, str(actor.id), "ویرایش اطلاعات باشگاه توسط مدیر کل"],
+                )
 
         log_admin_activity(
             actor,
@@ -1369,7 +1374,8 @@ def update_super_category(actor: User, category_id: str, data: Mapping[str, Any]
                 row = cursor.fetchone()
                 if row is None:
                     raise AdminPanelError("دسته‌بندی یافت نشد.", status_code=404, code="not_found")
-            log_admin_activity(actor, f"ویرایش دسته‌بندی ورزش «{row[1]}»", target_type="sports_category", target_id=cid, metadata=dict(data))
+            safe_meta = {k: data[k] for k in ("name", "description", "display_order", "is_active") if k in data}
+            log_admin_activity(actor, f"ویرایش دسته‌بندی ورزش «{row[1]}»", target_type="sports_category", target_id=cid, metadata={"fields": sorted(safe_meta.keys()), "name": str(row[1]), "is_active": bool(row[2])})
     except IntegrityError as exc:
         raise AdminPanelError("نام دسته‌بندی تکراری است.", status_code=409, code="duplicate_entry") from exc
     return {"id": str(row[0]), "name": str(row[1]), "is_active": bool(row[2])}
@@ -1608,7 +1614,8 @@ def update_super_club_type(actor: User, type_id: str, data: Mapping[str, Any]) -
                 row = cursor.fetchone()
                 if row is None:
                     raise AdminPanelError("نوع مجموعه یافت نشد.", status_code=404, code="not_found")
-            log_admin_activity(actor, f"ویرایش نوع مجموعه «{row[1]}»", target_type="club_type", target_id=str(tid), metadata=dict(data))
+            safe_fields = sorted(k for k in ("name", "display_order", "is_active") if k in data)
+            log_admin_activity(actor, f"ویرایش نوع مجموعه «{row[1]}»", target_type="club_type", target_id=str(tid), metadata={"fields": safe_fields, "name": str(row[1]), "is_active": bool(row[2])})
     except IntegrityError as exc:
         raise AdminPanelError("نام نوع مجموعه تکراری است.", status_code=409, code="duplicate_entry") from exc
     return {"id": int(row[0]), "name": str(row[1]), "is_active": bool(row[2])}
@@ -1707,7 +1714,8 @@ def update_super_neighborhood(actor: User, neighborhood_id: str, data: Mapping[s
                 row = cursor.fetchone()
                 if row is None:
                     raise AdminPanelError("محله یافت نشد.", status_code=404, code="not_found")
-            log_admin_activity(actor, f"ویرایش محله «{row[1]}»", target_type="neighborhood", target_id=str(nid), metadata=dict(data))
+            safe_fields = sorted(k for k in ("name", "display_order", "is_active") if k in data)
+            log_admin_activity(actor, f"ویرایش محله «{row[1]}»", target_type="neighborhood", target_id=str(nid), metadata={"fields": safe_fields, "name": str(row[1]), "is_active": bool(row[2])})
     except IntegrityError as exc:
         raise AdminPanelError("نام محله تکراری است.", status_code=409, code="duplicate_entry") from exc
     return {"id": int(row[0]), "name": str(row[1]), "is_active": bool(row[2])}
@@ -1803,7 +1811,8 @@ def update_super_facility(actor: User, facility_id: str, data: Mapping[str, Any]
                 row = cursor.fetchone()
                 if row is None:
                     raise AdminPanelError("امکانات یافت نشد.", status_code=404, code="not_found")
-            log_admin_activity(actor, f"ویرایش امکانات «{row[1]}»", target_type="facility", target_id=fid, metadata=dict(data))
+            safe_fields = sorted(k for k in ("name", "is_standard", "display_order", "is_active") if k in data)
+            log_admin_activity(actor, f"ویرایش امکانات «{row[1]}»", target_type="facility", target_id=fid, metadata={"fields": safe_fields, "name": str(row[1]), "is_active": bool(row[2])})
     except IntegrityError as exc:
         raise AdminPanelError("نام امکانات تکراری است.", status_code=409, code="duplicate_entry") from exc
     return {"id": str(row[0]), "name": str(row[1]), "is_active": bool(row[2])}

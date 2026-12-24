@@ -10,6 +10,7 @@ import { fetchCatalogReferenceData } from '../api/catalog.js';
 import {
   createUserClubRegistration,
   createUserManagementRequest,
+  fetchUserClubRegistrations,
   fetchUserManagementRequests,
 } from '../api/user.js';
 import { MASHHAD_NEIGHBORHOODS, CLUB_TYPES } from '../data.js';
@@ -81,33 +82,35 @@ export async function initManagementRequestPage() {
     ncType.innerHTML = clubTypeNames.map((t) => `<option value="${escapeHtml(t)}">${escapeHtml(t)}</option>`).join('');
   }
 
-  const paintRequests = (relevant) => {
+  const paintRequests = (relevant, clubRegs = []) => {
     if (!listEl) return;
-    if (relevant.length === 0) {
+    if (relevant.length === 0 && clubRegs.length === 0) {
       listEl.innerHTML = `
         <div class="state-box">
           <h3>درخواستی ثبت نشده است</h3>
-          <p>پس از ثبت درخواست مدیریت، وضعیت بررسی مدارک و نتیجه آن در این بخش قابل پیگیری است.</p>
+          <p>پس از ثبت درخواست مدیریت یا ثبت مجموعه جدید، وضعیت بررسی و نتیجه آن در این بخش قابل پیگیری است.</p>
         </div>
       `;
       return;
     }
 
-    const statusClass = (st) => {
-      if (st === 'تأیید شده') return 'is-approved';
-      if (st === 'رد شده') return 'is-rejected';
+    const statusClass = (st, key) => {
+      if (key === 'published' || key === 'approved' || st === 'تأیید شده' || st === 'منتشرشده') return 'is-approved';
+      if (key === 'rejected' || st === 'رد شده' || st === 'ردشده') return 'is-rejected';
       return 'is-pending';
     };
 
-    listEl.innerHTML = relevant
+    const mgmtHtml = relevant
       .map(
         (r) => `
         <article class="card" style="padding:1rem;">
           <div style="display:flex;align-items:center;justify-content:space-between;gap:0.75rem;flex-wrap:wrap;margin-bottom:0.5rem;">
             <strong>${escapeHtml(r.clubName)}</strong>
-            <span class="status-label ${statusClass(r.status)}">${escapeHtml(r.status)}</span>
+            <span class="status-label ${statusClass(r.status, r.statusKey)}">${escapeHtml(r.status)}</span>
           </div>
           <div class="meta-inline" style="margin-bottom:0.5rem;">
+            <span>درخواست مدیریت</span>
+            <span class="meta-sep" aria-hidden="true">·</span>
             <span>متقاضی: ${escapeHtml(r.firstName)} ${escapeHtml(r.lastName)}</span>
             <span class="meta-sep" aria-hidden="true">·</span>
             <span class="tabular-nums">${escapeHtml(r.mobile)}</span>
@@ -126,20 +129,54 @@ export async function initManagementRequestPage() {
       `
       )
       .join('');
+
+    const regHtml = clubRegs
+      .map(
+        (c) => `
+        <article class="card" style="padding:1rem;">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:0.75rem;flex-wrap:wrap;margin-bottom:0.5rem;">
+            <strong>${escapeHtml(c.name)}</strong>
+            <span class="status-label ${statusClass(c.status, c.statusKey)}">${escapeHtml(c.status)}</span>
+          </div>
+          <div class="meta-inline" style="margin-bottom:0.5rem;">
+            <span>ثبت مجموعه جدید</span>
+            <span class="meta-sep" aria-hidden="true">·</span>
+            <span>${escapeHtml(c.clubTypeName)}</span>
+            <span class="meta-sep" aria-hidden="true">·</span>
+            <span>${escapeHtml(c.neighborhoodName)}</span>
+            ${c.createdAtJalali ? `<span class="meta-sep" aria-hidden="true">·</span><span class="tabular-nums">${escapeHtml(c.createdAtJalali)}</span>` : ''}
+          </div>
+          <div style="font-size:0.8125rem;color:var(--text-muted);">${escapeHtml(c.fullAddress)}</div>
+          ${
+            c.rejectionReason
+              ? `<div class="form-alert is-error" style="margin-top:0.65rem;padding:0.6rem 0.8rem;">
+                   <strong>توضیح بررسی:</strong> ${escapeHtml(c.rejectionReason)}
+                 </div>`
+              : ''
+          }
+        </article>
+      `
+      )
+      .join('');
+
+    listEl.innerHTML = mgmtHtml + regHtml;
   };
 
   const renderRequests = async () => {
     if (!listEl) return;
     if (!backendMode) {
       const relevant = getManagementRequests().filter((r) => r.userId === user.id);
-      paintRequests(relevant);
+      paintRequests(relevant, []);
       return;
     }
 
     listEl.innerHTML = '<div class="state-box"><p>در حال بارگذاری درخواست‌های شما...</p></div>';
     try {
-      const relevant = await fetchUserManagementRequests();
-      paintRequests(relevant);
+      const [relevant, clubRegs] = await Promise.all([
+        fetchUserManagementRequests(),
+        fetchUserClubRegistrations(),
+      ]);
+      paintRequests(relevant, clubRegs);
     } catch (err) {
       listEl.innerHTML = `
         <div class="state-box" role="alert">
@@ -228,14 +265,20 @@ export async function initManagementRequestPage() {
     const vName = validateRequiredText(ncName?.value, 'نام مجموعه', 2, 100);
     const vAddr = validateRequiredText(ncAddr?.value, 'آدرس در مشهد', 5, 160);
     const vPhone = validateRequiredText(ncPhone?.value, 'شماره تماس', 6, 30);
+    const phoneDigits = vPhone.valid ? vPhone.normalized.replace(/\D/g, '') : '';
+    const phoneDigitsValid = vPhone.valid && phoneDigits.length >= 6 && phoneDigits.length <= 15;
     const vDesc = validateRequiredText(ncDesc?.value, 'توضیحات', 10, 500);
 
     document.getElementById('nc-name-error').textContent = vName.valid ? '' : vName.message;
     document.getElementById('nc-address-error').textContent = vAddr.valid ? '' : vAddr.message;
-    document.getElementById('nc-phone-error').textContent = vPhone.valid ? '' : vPhone.message;
+    document.getElementById('nc-phone-error').textContent = !vPhone.valid
+      ? vPhone.message
+      : phoneDigitsValid
+        ? ''
+        : 'شماره تماس باید شامل ۶ تا ۱۵ رقم معتبر باشد.';
     document.getElementById('nc-desc-error').textContent = vDesc.valid ? '' : vDesc.message;
 
-    if (!vName.valid || !vAddr.valid || !vPhone.valid || !vDesc.valid) return;
+    if (!vName.valid || !vAddr.valid || !phoneDigitsValid || !vDesc.valid) return;
 
     if (!backendMode) {
       if (newClubStatusEl) {
@@ -267,6 +310,7 @@ export async function initManagementRequestPage() {
         type: 'success',
         message: 'درخواست ثبت مجموعه جدید در صف بررسی مدیر سامانه قرار گرفت.',
       });
+      void renderRequests();
     } catch (err) {
       if (newClubStatusEl) {
         newClubStatusEl.className = `form-alert ${err?.status === 0 ? 'is-info' : 'is-error'}`;

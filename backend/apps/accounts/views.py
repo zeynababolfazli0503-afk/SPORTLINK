@@ -48,8 +48,19 @@ from apps.accounts.services import (
 )
 
 
-def _rate_limited_response(retry_after_seconds: int) -> Response:
+def _rate_limited_response(retry_after_seconds: int, *, unavailable: bool = False) -> Response:
     wait = max(1, int(retry_after_seconds))
+    if unavailable:
+        response = Response(
+            {
+                "detail": "سرویس کنترل درخواست‌ها موقتاً در دسترس نیست. لطفاً کمی بعد دوباره تلاش کنید.",
+                "code": "rate_limit_unavailable",
+                "retry_after_seconds": wait,
+            },
+            status=status.HTTP_503_SERVICE_UNAVAILABLE,
+        )
+        response["Retry-After"] = str(wait)
+        return response
     response = Response(
         {
             "detail": f"تعداد درخواست‌ها بیش از حد مجاز است. لطفاً {wait} ثانیه دیگر دوباره تلاش کنید.",
@@ -149,7 +160,7 @@ def login_view(request: Request) -> Response:
         subject=identifier,
     )
     if not limit.allowed:
-        return _rate_limited_response(limit.retry_after_seconds)
+        return _rate_limited_response(limit.retry_after_seconds, unavailable=limit.unavailable)
 
     user = authenticate(
         request._request,
@@ -242,7 +253,7 @@ def otp_request_view(request: Request) -> Response:
         subject=data["mobile"],
     )
     if not limit.allowed:
-        return _rate_limited_response(limit.retry_after_seconds)
+        return _rate_limited_response(limit.retry_after_seconds, unavailable=limit.unavailable)
 
     try:
         outcome = request_otp(raw_mobile=data["mobile"], purpose=data["purpose"])
@@ -284,7 +295,7 @@ def otp_verify_view(request: Request) -> Response:
         subject=data["mobile"],
     )
     if not limit.allowed:
-        return _rate_limited_response(limit.retry_after_seconds)
+        return _rate_limited_response(limit.retry_after_seconds, unavailable=limit.unavailable)
 
     try:
         outcome = verify_otp_and_issue_token(
@@ -325,7 +336,7 @@ def otp_login_view(request: Request) -> Response:
         subject=data["mobile"],
     )
     if not limit.allowed:
-        return _rate_limited_response(limit.retry_after_seconds)
+        return _rate_limited_response(limit.retry_after_seconds, unavailable=limit.unavailable)
 
     try:
         verify_outcome = verify_otp_and_issue_token(
@@ -388,7 +399,7 @@ def password_change_view(request: Request) -> Response:
         subject=str(request.user.id),
     )
     if not limit.allowed:
-        return _rate_limited_response(limit.retry_after_seconds)
+        return _rate_limited_response(limit.retry_after_seconds, unavailable=limit.unavailable)
 
     try:
         revoked_count = change_user_password(
@@ -429,7 +440,7 @@ def password_reset_view(request: Request) -> Response:
         subject=data["mobile"],
     )
     if not limit.allowed:
-        return _rate_limited_response(limit.retry_after_seconds)
+        return _rate_limited_response(limit.retry_after_seconds, unavailable=limit.unavailable)
 
     try:
         revoked_count = reset_user_password_with_otp(

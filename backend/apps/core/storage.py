@@ -218,7 +218,7 @@ def validate_upload(
     if raw_mime not in policy.allowed_mime_types:
         raise StorageError("فرمت فایل مجاز نیست.", status_code=400, code="unsupported_mime_type")
 
-    header = bytes(content[:64])
+    header = bytes(content[:256])
     if _looks_like_text_markup(header):
         raise StorageError("محتوای فایل مجاز نیست.", status_code=400, code="disallowed_content")
 
@@ -279,13 +279,20 @@ class UnconfiguredStorageBackend:
     name = "unconfigured"
     configured = False
 
-    def put_object(self, *, upload: ValidatedUpload, content: bytes) -> StoredObjectResult:
-        del upload, content
+    def has_public_base_url(self) -> bool:
+        return False
+
+    def ensure_upload_available(self) -> None:
         raise StorageError(
             "زیرساخت ذخیره‌سازی امن فایل (Object Storage) هنوز پیکربندی نشده است؛ بارگذاری فایل در حال حاضر غیرفعال است.",
             status_code=501,
             code="storage_not_configured",
         )
+
+    def put_object(self, *, upload: ValidatedUpload, content: bytes) -> StoredObjectResult:
+        del upload, content
+        self.ensure_upload_available()
+        raise AssertionError("unreachable")
 
     def delete_object(self, *, storage_key: str) -> None:
         del storage_key
@@ -310,16 +317,46 @@ class UnconfiguredStorageBackend:
         )
 
 
+_PRIVATE_PURPOSE_PREFIXES: tuple[str, ...] = tuple(
+    f"{purpose}/" for purpose, policy in UPLOAD_POLICIES.items() if policy.always_private
+)
+
+
+def _validate_storage_key(storage_key: str, *, is_private: bool | None = None) -> str:
+    raw = str(storage_key or "")
+    if not raw or raw != raw.strip() or "\x00" in raw or "\\" in raw:
+        raise StorageError("کلید فایل نامعتبر است.", status_code=400, code="invalid_storage_key")
+    if any(ord(ch) < 32 for ch in raw):
+        raise StorageError("کلید فایل نامعتبر است.", status_code=400, code="invalid_storage_key")
+    clean_key = raw.lstrip("/")
+    if not clean_key or ".." in PurePosixPath(clean_key).parts:
+        raise StorageError("کلید فایل نامعتبر است.", status_code=400, code="invalid_storage_key")
+    if is_private is False and clean_key.startswith(_PRIVATE_PURPOSE_PREFIXES):
+        raise StorageError(
+            "دسترسی عمومی به فایل‌های محرمانه مجاز نیست.",
+            status_code=403,
+            code="private_object_access_denied",
+        )
+    return clean_key
+
+
 def _sigv4_hmac(key: bytes, msg: str) -> bytes:
     return hmac.new(key, msg.encode("utf-8"), hashlib.sha256).digest()
+
+
+def _is_valid_http_url(url: str) -> bool:
+    if not url:
+        return False
+    parsed = urllib.parse.urlparse(url)
+    return parsed.scheme in {"http", "https"} and bool(parsed.netloc)
 
 
 class S3CompatibleStorageBackend:
     """Environment-driven S3-compatible object storage adapter (MinIO / Arvan / S3).
 
     Provides AWS SigV4 presigned URL generation without requiring third-party SDKs,
-    and requires an injected/configured client for live PUT/DELETE operations until
-    staging bucket credentials and ``boto3`` are verified in the target environment.
+    and requires an injected/configured client (or installed ``boto3``) for live
+    PUT/DELETE operations.
     """
 
     name = "s3"
@@ -334,6 +371,7 @@ class S3CompatibleStorageBackend:
         region: str = "us-east-1",
         public_base_url: str = "",
         use_ssl: bool = True,
+        send_acl: bool = False,
         client: object | None = None,
     ) -> None:
         self.endpoint = str(endpoint or "").strip().rstrip("/")
@@ -341,12 +379,21 @@ class S3CompatibleStorageBackend:
         self.access_key_id = str(access_key_id or "").strip()
         self.secret_access_key = str(secret_access_key or "").strip()
         self.region = str(region or "us-east-1").strip()
-        self.public_base_url = str(public_base_url or "").strip().rstrip("/")
+        raw_public = str(public_base_url or "").strip().rstrip("/")
+        self.public_base_url = raw_public if _is_valid_http_url(raw_public) else ""
         self.use_ssl = bool(use_ssl)
+        self.send_acl = bool(send_acl)
         self._client = client
+        endpoint_valid = _is_valid_http_url(self.endpoint)
         self.configured = bool(
-            self.endpoint and self.bucket and self.access_key_id and self.secret_access_key
+            endpoint_valid and self.bucket and self.access_key_id and self.secret_access_key
         )
+
+    def has_public_base_url(self) -> bool:
+        return bool(self.public_base_url)
+
+    def ensure_upload_available(self) -> None:
+        self._get_client()
 
     def _get_client(self) -> object:
         if not self.configured:
@@ -376,33 +423,57 @@ class S3CompatibleStorageBackend:
         return self._client
 
     def put_object(self, *, upload: ValidatedUpload, content: bytes) -> StoredObjectResult:
+        clean_key = _validate_storage_key(upload.storage_key, is_private=upload.is_private)
         client = self._get_client()
-        acl = "private" if upload.is_private else "public-read"
-        res = client.put_object(  # type: ignore[attr-defined]
-            Bucket=self.bucket,
-            Key=upload.storage_key,
-            Body=content,
-            ContentType=upload.mime_type,
-            ACL=acl,
-            Metadata={
+        put_kwargs: dict[str, object] = {
+            "Bucket": self.bucket,
+            "Key": clean_key,
+            "Body": content,
+            "ContentType": upload.mime_type,
+            "Metadata": {
                 "purpose": upload.purpose,
                 "sha256": upload.sha256_hex,
             },
-        )
+        }
+        # Only pass ACL when explicitly enabled; modern S3 BucketOwnerEnforced buckets reject ACL headers.
+        if self.send_acl:
+            put_kwargs["ACL"] = "private" if upload.is_private else "public-read"
+        try:
+            res = client.put_object(**put_kwargs)  # type: ignore[attr-defined]
+        except StorageError:
+            raise
+        except Exception as exc:
+            logger.error("SPORTLINK object storage PUT failed purpose=%s error_type=%s", upload.purpose, type(exc).__name__)
+            raise StorageError(
+                "بارگذاری فایل در سرویس ذخیره‌سازی ناموفق بود.",
+                status_code=502,
+                code="storage_upstream_error",
+            ) from exc
         etag = str(res.get("ETag", "")).strip('"') if isinstance(res, dict) else None
         public_url = None
-        if not upload.is_private:
-            public_url = self.generate_access_url(storage_key=upload.storage_key, is_private=False)
+        if not upload.is_private and self.public_base_url:
+            public_url = self.generate_access_url(storage_key=clean_key, is_private=False)
         return StoredObjectResult(
-            storage_key=upload.storage_key,
+            storage_key=clean_key,
             public_url=public_url,
             is_private=upload.is_private,
             etag=etag or None,
         )
 
     def delete_object(self, *, storage_key: str) -> None:
+        clean_key = _validate_storage_key(storage_key)
         client = self._get_client()
-        client.delete_object(Bucket=self.bucket, Key=storage_key)  # type: ignore[attr-defined]
+        try:
+            client.delete_object(Bucket=self.bucket, Key=clean_key)  # type: ignore[attr-defined]
+        except StorageError:
+            raise
+        except Exception as exc:
+            logger.error("SPORTLINK object storage DELETE failed error_type=%s", type(exc).__name__)
+            raise StorageError(
+                "حذف فایل از سرویس ذخیره‌سازی ناموفق بود.",
+                status_code=502,
+                code="storage_upstream_error",
+            ) from exc
 
     def generate_access_url(
         self,
@@ -417,25 +488,27 @@ class S3CompatibleStorageBackend:
                 status_code=501,
                 code="storage_not_configured",
             )
-        clean_key = str(storage_key or "").lstrip("/")
-        if ".." in PurePosixPath(clean_key).parts:
-            raise StorageError("کلید فایل نامعتبر است.", status_code=400, code="invalid_storage_key")
+        clean_key = _validate_storage_key(storage_key, is_private=is_private)
 
         if not is_private and self.public_base_url:
-            return f"{self.public_base_url}/{urllib.parse.quote(clean_key, safe='/')}"
+            return f"{self.public_base_url}/{urllib.parse.quote(clean_key, safe='/-_.~')}"
 
         # AWS SigV4 presigned GET URL (works with S3, MinIO, Arvan, R2 without SDK overhead)
         ttl = max(60, min(int(expires_in_seconds), 3600))
         parsed = urllib.parse.urlparse(self.endpoint)
         host = parsed.netloc
         scheme = parsed.scheme or ("https" if self.use_ssl else "http")
+        base_path = parsed.path.rstrip("/")
         now = datetime.now(timezone.utc)
         amz_date = now.strftime("%Y%m%dT%H%M%SZ")
         date_stamp = now.strftime("%Y%m%d")
         scope = f"{date_stamp}/{self.region}/s3/aws4_request"
-        canonical_uri = "/" + "/".join(
-            [urllib.parse.quote(self.bucket, safe=""), *(urllib.parse.quote(p, safe="-_.~") for p in clean_key.split("/"))]
-        )
+        path_segments = [
+            *(urllib.parse.quote(p, safe="-_.~") for p in base_path.split("/") if p),
+            urllib.parse.quote(self.bucket, safe="-_.~"),
+            *(urllib.parse.quote(p, safe="-_.~") for p in clean_key.split("/")),
+        ]
+        canonical_uri = "/" + "/".join(path_segments)
         query_params = [
             ("X-Amz-Algorithm", "AWS4-HMAC-SHA256"),
             ("X-Amz-Credential", f"{self.access_key_id}/{scope}"),
@@ -482,6 +555,8 @@ def build_storage_backend(env: Mapping[str, str]) -> StorageBackend:
     public_base = (env.get("OBJECT_STORAGE_PUBLIC_BASE_URL") or "").strip()
     use_ssl_raw = (env.get("OBJECT_STORAGE_USE_SSL") or "true").strip().lower()
     use_ssl = use_ssl_raw not in {"0", "false", "no", "off"}
+    send_acl_raw = (env.get("OBJECT_STORAGE_SEND_ACL") or "false").strip().lower()
+    send_acl = send_acl_raw in {"1", "true", "yes", "on"}
 
     if not (endpoint and bucket and access_key and secret_key):
         return UnconfiguredStorageBackend()
@@ -494,6 +569,7 @@ def build_storage_backend(env: Mapping[str, str]) -> StorageBackend:
         region=region,
         public_base_url=public_base,
         use_ssl=use_ssl,
+        send_acl=send_acl,
     )
 
 
@@ -509,6 +585,7 @@ def get_storage_backend() -> StorageBackend:
             "OBJECT_STORAGE_REGION": str(getattr(settings, "OBJECT_STORAGE_REGION", "us-east-1")),
             "OBJECT_STORAGE_PUBLIC_BASE_URL": str(getattr(settings, "OBJECT_STORAGE_PUBLIC_BASE_URL", "")),
             "OBJECT_STORAGE_USE_SSL": "true" if getattr(settings, "OBJECT_STORAGE_USE_SSL", True) else "false",
+            "OBJECT_STORAGE_SEND_ACL": "true" if getattr(settings, "OBJECT_STORAGE_SEND_ACL", False) else "false",
         }
         return build_storage_backend(env_map)
     except Exception:

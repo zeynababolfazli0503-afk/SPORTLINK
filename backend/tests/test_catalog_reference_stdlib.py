@@ -186,6 +186,7 @@ class CatalogReferenceRoutingTests(unittest.TestCase):
             "api/user/",
             "api/manager/",
             "api/panel/",
+            "api/files/",
             "api/support/contact/",
             "api/auth/",
         }

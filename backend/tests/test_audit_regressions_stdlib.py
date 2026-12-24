@@ -62,6 +62,8 @@ class AuditRegressionTests(unittest.TestCase):
             "PGUSER": "sportlink_app",
             "PGPASSWORD": "strong-db-password",
             "APP_TIMEZONE": "Asia/Tehran",
+            "CACHE_BACKEND": "redis",
+            "CACHE_URL": "redis://redis.internal:6379/1",
         }
         with self.assertRaises(ConfigValidationError):
             validate_env_config(

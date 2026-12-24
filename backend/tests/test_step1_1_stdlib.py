@@ -125,6 +125,8 @@ class EnvValidationTests(unittest.TestCase):
                 "PGPASSWORD": "strong-db-password",
                 "PGSSL": "true",
                 "APP_TIMEZONE": "Asia/Tehran",
+                "CACHE_BACKEND": "redis",
+                "CACHE_URL": "redis://redis.internal:6379/1",
             }
         )
         self.assertFalse(cfg.debug)

@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import re
 import secrets
 from dataclasses import dataclass
 from typing import Mapping
+from urllib.parse import urlparse
 
 try:
     from django.core.exceptions import ImproperlyConfigured as _ConfigBaseError
@@ -27,6 +29,10 @@ _DISALLOWED_PLACEHOLDER_SECRETS = {
     "your-secret-key",
     "replace-me",
 }
+_SMS_AUTH_MODES = {"bearer", "x_api_key", "both", "custom"}
+_SMS_PAYLOAD_MODES = {"generic"}
+_HTTP_HEADER_TOKEN_RE = re.compile(r"^[A-Za-z0-9-]+$")
+_JSON_FIELD_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_.-]{0,63}$")
 
 
 def parse_bool(raw: str | None, *, default: bool = False) -> bool:
@@ -38,6 +44,51 @@ def parse_bool(raw: str | None, *, default: bool = False) -> bool:
     if normalized in _FALSE_VALUES:
         return False
     raise ConfigValidationError(f"Invalid boolean configuration value: {raw!r}")
+
+
+def _validate_cache_url(cache_backend: str, cache_url: str) -> None:
+    if cache_backend == "redis":
+        parsed = urlparse(cache_url)
+        if parsed.scheme not in {"redis", "rediss", "unix"}:
+            raise ConfigValidationError(
+                "CACHE_URL for Redis must use redis://, rediss://, or unix:// scheme."
+            )
+        if parsed.scheme in {"redis", "rediss"} and not parsed.hostname:
+            raise ConfigValidationError(
+                "CACHE_URL for Redis must include a valid host."
+            )
+        if parsed.scheme == "unix" and not parsed.path:
+            raise ConfigValidationError(
+                "CACHE_URL for Redis unix socket must include a socket path."
+            )
+    elif cache_backend == "memcached":
+        entries = [part.strip() for part in cache_url.split(",") if part.strip()]
+        if not entries:
+            raise ConfigValidationError(
+                "CACHE_URL for Memcached must contain at least one host:port entry."
+            )
+        for entry in entries:
+            if entry.startswith("/") or entry.startswith("unix:"):
+                continue
+            if ":" not in entry:
+                raise ConfigValidationError(
+                    f"CACHE_URL entry for Memcached must be host:port, got {entry!r}."
+                )
+            host, raw_port = entry.rsplit(":", 1)
+            if not host.strip():
+                raise ConfigValidationError(
+                    f"CACHE_URL entry for Memcached is missing host: {entry!r}."
+                )
+            try:
+                port = int(raw_port)
+            except ValueError as exc:
+                raise ConfigValidationError(
+                    f"CACHE_URL port for Memcached must be an integer, got {raw_port!r}."
+                ) from exc
+            if not (1 <= port <= 65535):
+                raise ConfigValidationError(
+                    f"CACHE_URL port for Memcached must be between 1 and 65535, got {port}."
+                )
 
 
 @dataclass(frozen=True)
@@ -63,6 +114,11 @@ class ValidatedEnvConfig:
     sms_api_key: str = ""
     sms_sender_line: str = ""
     sms_timeout_seconds: float = 8.0
+    sms_auth_mode: str = "bearer"
+    sms_auth_header_name: str = ""
+    sms_payload_mode: str = "generic"
+    sms_success_field: str = ""
+    sms_max_retries: int = 0
     object_storage_endpoint: str = ""
     object_storage_bucket: str = ""
     object_storage_access_key_id: str = ""
@@ -70,15 +126,19 @@ class ValidatedEnvConfig:
     object_storage_region: str = "us-east-1"
     object_storage_public_base_url: str = ""
     object_storage_use_ssl: bool = True
+    object_storage_send_acl: bool = False
 
     @property
     def object_storage_configured(self) -> bool:
-        return bool(
+        if not (
             self.object_storage_endpoint
             and self.object_storage_bucket
             and self.object_storage_access_key_id
             and self.object_storage_secret_access_key
-        )
+        ):
+            return False
+        parsed = urlparse(self.object_storage_endpoint)
+        return parsed.scheme in {"http", "https"} and bool(parsed.netloc)
 
 
 def build_cache_config(config: ValidatedEnvConfig) -> dict[str, dict[str, object]]:
@@ -116,8 +176,9 @@ def validate_env_config(env: Mapping[str, str]) -> ValidatedEnvConfig:
     """Validate runtime configuration.
 
     Production (`DJANGO_DEBUG=false` or omitted) fails safely if `DJANGO_SECRET_KEY`,
-    `DJANGO_ALLOWED_HOSTS`, or required PostgreSQL credentials (`PGHOST`, `PGDATABASE`,
-    `PGUSER`, `PGPASSWORD`) are missing or insecure.
+    `DJANGO_ALLOWED_HOSTS`, required PostgreSQL credentials (`PGHOST`, `PGDATABASE`,
+    `PGUSER`, `PGPASSWORD`), or a shared cache backend (`redis`/`memcached`) are missing
+    or insecure.
     """
     debug = parse_bool(env.get("DJANGO_DEBUG"), default=False)
     trust_proxy_ssl = parse_bool(env.get("DJANGO_TRUST_PROXY_SSL"), default=False)
@@ -201,7 +262,9 @@ def validate_env_config(env: Mapping[str, str]) -> ValidatedEnvConfig:
             f"OTP_DELIVERY_MODE must be 'console' or 'sms', got {otp_delivery_mode!r}"
         )
 
-    # Shared cache configuration for multi-worker rate limiting
+    # Shared cache configuration for multi-worker rate limiting.
+    # Production (DJANGO_DEBUG=false) requires a shared cache by default so it never
+    # silently falls back to process-local LocMemCache.
     cache_backend = (env.get("CACHE_BACKEND") or "locmem").strip().lower()
     if cache_backend not in {"locmem", "redis", "memcached"}:
         raise ConfigValidationError(
@@ -209,15 +272,18 @@ def validate_env_config(env: Mapping[str, str]) -> ValidatedEnvConfig:
         )
     cache_url = (env.get("CACHE_URL") or "").strip()
     cache_key_prefix = (env.get("CACHE_KEY_PREFIX") or "sportlink").strip() or "sportlink"
-    require_shared_cache = parse_bool(env.get("REQUIRE_SHARED_CACHE"), default=False)
+    require_shared_cache = parse_bool(env.get("REQUIRE_SHARED_CACHE"), default=not debug)
 
-    if cache_backend in {"redis", "memcached"} and not cache_url:
-        raise ConfigValidationError(
-            f"CACHE_URL is required when CACHE_BACKEND is {cache_backend!r}."
-        )
+    if cache_backend in {"redis", "memcached"}:
+        if not cache_url:
+            raise ConfigValidationError(
+                f"CACHE_URL is required when CACHE_BACKEND is {cache_backend!r}."
+            )
+        _validate_cache_url(cache_backend, cache_url)
     if require_shared_cache and cache_backend == "locmem":
         raise ConfigValidationError(
-            "REQUIRE_SHARED_CACHE is enabled, so CACHE_BACKEND must be 'redis' or 'memcached'."
+            "Shared cache is required when DJANGO_DEBUG is false or REQUIRE_SHARED_CACHE is true; "
+            "set CACHE_BACKEND to 'redis' or 'memcached' with a valid CACHE_URL."
         )
 
     # SMS provider configuration (credentials remain strictly env-based)
@@ -235,6 +301,39 @@ def validate_env_config(env: Mapping[str, str]) -> ValidatedEnvConfig:
     if not (1.0 <= sms_timeout_seconds <= 30.0):
         raise ConfigValidationError("SMS_TIMEOUT_SECONDS must be between 1 and 30.")
 
+    sms_auth_mode = (env.get("SMS_AUTH_MODE") or "bearer").strip().lower()
+    if sms_auth_mode not in _SMS_AUTH_MODES:
+        raise ConfigValidationError(
+            f"SMS_AUTH_MODE must be one of {sorted(_SMS_AUTH_MODES)}, got {sms_auth_mode!r}"
+        )
+    sms_auth_header_name = (env.get("SMS_AUTH_HEADER_NAME") or "").strip()
+    if sms_auth_mode == "custom":
+        if not sms_auth_header_name or not _HTTP_HEADER_TOKEN_RE.match(sms_auth_header_name):
+            raise ConfigValidationError(
+                "SMS_AUTH_HEADER_NAME must be a valid HTTP header name when SMS_AUTH_MODE is 'custom'."
+            )
+    elif sms_auth_header_name and not _HTTP_HEADER_TOKEN_RE.match(sms_auth_header_name):
+        raise ConfigValidationError("SMS_AUTH_HEADER_NAME contains invalid characters.")
+
+    sms_payload_mode = (env.get("SMS_PAYLOAD_MODE") or "generic").strip().lower()
+    if sms_payload_mode not in _SMS_PAYLOAD_MODES:
+        raise ConfigValidationError(
+            f"SMS_PAYLOAD_MODE must be one of {sorted(_SMS_PAYLOAD_MODES)}, got {sms_payload_mode!r}"
+        )
+    sms_success_field = (env.get("SMS_SUCCESS_FIELD") or "").strip()
+    if sms_success_field and not _JSON_FIELD_NAME_RE.match(sms_success_field):
+        raise ConfigValidationError("SMS_SUCCESS_FIELD must be a valid JSON field identifier.")
+
+    raw_sms_retries = (env.get("SMS_MAX_RETRIES") or "0").strip()
+    try:
+        sms_max_retries = int(raw_sms_retries)
+    except ValueError as exc:
+        raise ConfigValidationError(
+            f"SMS_MAX_RETRIES must be an integer, got {raw_sms_retries!r}"
+        ) from exc
+    if not (0 <= sms_max_retries <= 2):
+        raise ConfigValidationError("SMS_MAX_RETRIES must be between 0 and 2.")
+
     # Object Storage configuration (optional; honest 501 disabled when incomplete)
     object_storage_endpoint = (env.get("OBJECT_STORAGE_ENDPOINT") or "").strip()
     object_storage_bucket = (env.get("OBJECT_STORAGE_BUCKET") or "").strip()
@@ -243,6 +342,7 @@ def validate_env_config(env: Mapping[str, str]) -> ValidatedEnvConfig:
     object_storage_region = (env.get("OBJECT_STORAGE_REGION") or "us-east-1").strip()
     object_storage_public_base_url = (env.get("OBJECT_STORAGE_PUBLIC_BASE_URL") or "").strip()
     object_storage_use_ssl = parse_bool(env.get("OBJECT_STORAGE_USE_SSL"), default=True)
+    object_storage_send_acl = parse_bool(env.get("OBJECT_STORAGE_SEND_ACL"), default=False)
 
     return ValidatedEnvConfig(
         debug=debug,
@@ -266,6 +366,11 @@ def validate_env_config(env: Mapping[str, str]) -> ValidatedEnvConfig:
         sms_api_key=sms_api_key,
         sms_sender_line=sms_sender_line,
         sms_timeout_seconds=sms_timeout_seconds,
+        sms_auth_mode=sms_auth_mode,
+        sms_auth_header_name=sms_auth_header_name,
+        sms_payload_mode=sms_payload_mode,
+        sms_success_field=sms_success_field,
+        sms_max_retries=sms_max_retries,
         object_storage_endpoint=object_storage_endpoint,
         object_storage_bucket=object_storage_bucket,
         object_storage_access_key_id=object_storage_access_key_id,
@@ -273,4 +378,5 @@ def validate_env_config(env: Mapping[str, str]) -> ValidatedEnvConfig:
         object_storage_region=object_storage_region,
         object_storage_public_base_url=object_storage_public_base_url,
         object_storage_use_ssl=object_storage_use_ssl,
+        object_storage_send_acl=object_storage_send_acl,
     )

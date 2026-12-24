@@ -108,6 +108,18 @@ AUTH_RATE_LIMITS: dict[str, tuple[RateLimitRule, RateLimitRule]] = {
         RateLimitRule(scope="adm_ann_ip", limit=15, window_seconds=900),
         RateLimitRule(scope="adm_ann_user", limit=10, window_seconds=900),
     ),
+    "avatar_upload": (
+        RateLimitRule(scope="avatar_up_ip", limit=20, window_seconds=900),
+        RateLimitRule(scope="avatar_up_user", limit=10, window_seconds=900),
+    ),
+    "club_image_upload": (
+        RateLimitRule(scope="club_img_ip", limit=30, window_seconds=900),
+        RateLimitRule(scope="club_img_user", limit=20, window_seconds=900),
+    ),
+    "file_upload": (
+        RateLimitRule(scope="file_up_ip", limit=25, window_seconds=900),
+        RateLimitRule(scope="file_up_user", limit=15, window_seconds=900),
+    ),
 }
 
 _PROCESS_LOCK = threading.Lock()

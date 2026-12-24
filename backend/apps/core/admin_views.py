@@ -81,8 +81,19 @@ def _admin_error_response(exc: AdminPanelError) -> Response:
     return Response(payload, status=exc.status_code)
 
 
-def _rate_limited_response(retry_after_seconds: int) -> Response:
+def _rate_limited_response(retry_after_seconds: int, *, unavailable: bool = False) -> Response:
     wait = max(1, int(retry_after_seconds))
+    if unavailable:
+        response = Response(
+            {
+                "detail": "سرویس کنترل درخواست‌ها موقتاً در دسترس نیست. لطفاً کمی بعد دوباره تلاش کنید.",
+                "code": "rate_limit_unavailable",
+                "retry_after_seconds": wait,
+            },
+            status=status.HTTP_503_SERVICE_UNAVAILABLE,
+        )
+        response["Retry-After"] = str(wait)
+        return response
     response = Response(
         {
             "detail": f"تعداد عملیات مدیریتی بیش از حد مجاز است. لطفاً {wait} ثانیه دیگر تلاش کنید.",
@@ -102,7 +113,7 @@ def _check_sensitive_limit(request: Request, *, action: str = "admin_sensitive_a
         subject=str(request.user.id),
     )
     if not limit.allowed:
-        return _rate_limited_response(limit.retry_after_seconds)
+        return _rate_limited_response(limit.retry_after_seconds, unavailable=limit.unavailable)
     return None
 
 

@@ -146,7 +146,7 @@ class SmsProviderTests(unittest.TestCase):
         with self.assertRaises(SmsDeliveryError) as err:
             failing.send_otp(mobile="09151234567", code="112233", purpose="register")
         self.assertEqual(err.exception.code, "sms_gateway_rejected")
-        self.assertTrue(err.exception.retryable)
+        self.assertFalse(err.exception.retryable)
 
         net_transport = _FakeHttpTransport(exc=SmsDeliveryError("unreachable", code="sms_gateway_unreachable"))
         net_provider = GenericHttpSmsProvider(
