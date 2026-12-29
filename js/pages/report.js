@@ -5,7 +5,7 @@
 
 import { getCurrentUser, isBackendSessionUser } from '../auth.js';
 import { getReports, getPublishedClubs } from '../storage.js';
-import { createUserReport, fetchUserReports } from '../api/user.js';
+import { createUserReport, fetchUserReports, uploadPrivateAttachment } from '../api/user.js';
 import { resolveClubDirectory, findClubInDirectory } from '../api/resolver.js';
 import { validateRequiredText } from '../validation.js';
 import { getQueryParam, requireAuthOrRedirect } from '../router.js';
@@ -73,10 +73,21 @@ export async function initReportPage() {
 
   evidenceInput?.addEventListener('change', () => {
     if (!evidenceHint) return;
-    const name = evidenceInput.files?.[0]?.name || '';
-    evidenceHint.textContent = name
-      ? `فایل «${name}» فعلاً آپلود نمی‌شود؛ زیرساخت ذخیره‌سازی امن فایل (Object Storage) هنوز پیکربندی نشده است.`
-      : 'در حال حاضر پیوست فایل پس از پیکربندی ذخیره‌سازی امن فایل فعال خواهد شد.';
+    const file = evidenceInput.files?.[0];
+    if (!file) {
+      evidenceHint.textContent = backendMode
+        ? 'پیوست اختیاری (PDF/JPG/PNG، حداکثر ۱۰ مگابایت) هنگام ارسال گزارش به‌صورت امن بارگذاری می‌شود.'
+        : 'در حالت آزمایشی فایل پیوست روی سرور بارگذاری نمی‌شود.';
+      return;
+    }
+    if (file.size > 10 * 1024 * 1024) {
+      evidenceHint.textContent = 'حجم فایل پیوست نباید بیشتر از ۱۰ مگابایت باشد.';
+      evidenceInput.value = '';
+      return;
+    }
+    evidenceHint.textContent = backendMode
+      ? `فایل «${file.name}» آماده ارسال همراه گزارش است.`
+      : `فایل «${file.name}» در حالت آزمایشی روی سرور بارگذاری نمی‌شود.`;
   });
 
   if (clubSelect) {
@@ -188,12 +199,20 @@ export async function initReportPage() {
     submitting = true;
     setButtonLoading(submitBtn, true, 'در حال ثبت گزارش...');
     try {
+      let evidenceFileId = null;
+      const evidenceFile = evidenceInput?.files?.[0] || null;
+      if (evidenceFile) {
+        const uploadRes = await uploadPrivateAttachment(evidenceFile, 'report_evidence');
+        evidenceFileId = uploadRes?.file?.id || null;
+      }
       const res = await createUserReport({
         clubId,
         category,
         description: vDesc.normalized,
+        evidenceFileId,
       });
       formEl.reset();
+      if (evidenceHint) evidenceHint.textContent = '';
       if (statusEl) {
         statusEl.className = 'form-alert is-success';
         statusEl.textContent = res.detail;
@@ -203,7 +222,7 @@ export async function initReportPage() {
       void renderMyReports();
     } catch (err) {
       if (statusEl) {
-        statusEl.className = `form-alert ${err?.status === 0 ? 'is-info' : 'is-error'}`;
+        statusEl.className = `form-alert ${err?.status === 0 || err?.status === 501 ? 'is-info' : 'is-error'}`;
         statusEl.textContent = err?.message || 'ثبت گزارش ممکن نشد.';
         statusEl.hidden = false;
       }

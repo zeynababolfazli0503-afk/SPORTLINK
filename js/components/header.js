@@ -81,7 +81,13 @@ export function renderHeader(activeKey = '') {
             <span class="tabular-nums">${unreadCount > 0 ? unreadCount.toLocaleString('fa-IR') : ''}</span>
           </a>
           ${isManagerRole(user) ? '<a href="/pages/manager-dashboard.html" class="dropdown-item">پنل مدیر باشگاه</a>' : ''}
-          ${isAdminRole(user) ? '<a href="/pages/admin-dashboard.html" class="dropdown-item">پنل مدیریت اصلی</a>' : ''}
+          ${
+            user.role === 'super_admin'
+              ? '<a href="/admin/" class="dropdown-item">پنل مدیریت کل</a>'
+              : isAdminRole(user)
+                ? '<a href="/pages/admin-dashboard.html" class="dropdown-item">پنل مدیریت</a>'
+                : ''
+          }
           <button type="button" class="dropdown-item is-danger" id="header-logout-btn">خروج</button>
         </div>
       </div>
@@ -141,7 +147,13 @@ export function renderHeader(activeKey = '') {
               <a href="/pages/profile.html" class="drawer-link">پروفایل من</a>
               <a href="/pages/management-request.html" class="drawer-link">درخواست مدیریت مجموعه</a>
               ${isManagerRole(user) ? '<a href="/pages/manager-dashboard.html" class="drawer-link">پنل مدیر باشگاه</a>' : ''}
-              ${isAdminRole(user) ? '<a href="/pages/admin-dashboard.html" class="drawer-link">پنل مدیریت اصلی</a>' : ''}
+              ${
+                user.role === 'super_admin'
+                  ? '<a href="/admin/" class="drawer-link">پنل مدیریت کل</a>'
+                  : isAdminRole(user)
+                    ? '<a href="/pages/admin-dashboard.html" class="drawer-link">پنل مدیریت</a>'
+                    : ''
+              }
               <button type="button" class="btn btn-danger" id="drawer-logout-btn" style="margin-top:8px;">خروج از حساب</button>
             `
             : `<a href="/pages/login.html" class="btn btn-primary" style="margin-top:8px;">ورود / ثبت‌نام</a>`

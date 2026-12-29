@@ -1,0 +1,32 @@
+# SPORTLINK — Example systemd service for Gunicorn (Django API)
+# Copy to /etc/systemd/system/sportlink-gunicorn.service and adjust paths/user.
+
+[Unit]
+Description=SPORTLINK Django API (Gunicorn)
+After=network.target postgresql.service redis-server.service
+Wants=postgresql.service redis-server.service
+
+[Service]
+Type=notify
+User=sportlink
+Group=www-data
+WorkingDirectory=/opt/sportlink/backend
+EnvironmentFile=/opt/sportlink/.env
+ExecStart=/opt/sportlink/backend/.venv/bin/gunicorn \
+    config.wsgi:application \
+    --bind 127.0.0.1:8000 \
+    --workers 3 \
+    --timeout 60 \
+    --access-logfile - \
+    --error-logfile -
+Restart=on-failure
+RestartSec=5
+
+# Basic process hardening
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+ProtectHome=true
+
+[Install]
+WantedBy=multi-user.target

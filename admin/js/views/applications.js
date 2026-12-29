@@ -11,6 +11,7 @@ import {
   openModal,
   renderPaginationHtml,
   requestStatusMeta,
+  safeUrl,
   showToast,
   skeletonRowsHtml,
   toJalaliDateTime,
@@ -101,6 +102,39 @@ export async function renderApplicationsView(container, ctx = {}) {
     });
   };
 
+  const openAttachmentModal = async (fileId, fileName) => {
+    try {
+      const data = await AdminApi.getFileAccess(fileId);
+      const url = safeUrl(data?.url || '');
+      if (!url) {
+        showToast('نشانی دانلود امن برای این فایل در دسترس نیست.', 'err');
+        return;
+      }
+      openModal({
+        title: `مشاهده پیوست: ${fileName || 'فایل'}`,
+        size: 'sm',
+        bodyHtml: `
+          <div class="alert info" style="margin-bottom:14px;">
+            ${data?.is_private ? 'این لینک امن و موقت است و تنها برای بررسی مدیریتی صادر شده است.' : 'لینک معتبر فایل با موفقیت دریافت شد.'}
+          </div>
+          <div class="kv-grid" style="margin-bottom:14px;">
+            <div><div class="kv-item-label">نام فایل</div><div class="kv-item-val">${escapeHtml(data?.original_filename || fileName || '—')}</div></div>
+            <div><div class="kv-item-label">نوع فایل</div><div class="kv-item-val ltr">${escapeHtml(data?.mime_type || '—')}</div></div>
+          </div>
+        `,
+        footerHtml: `
+          <button type="button" class="btn" id="att-close">بستن</button>
+          <a href="${escapeHtml(url)}" target="_blank" rel="noopener noreferrer" class="btn btn-primary">باز کردن / دانلود فایل</a>
+        `,
+        onMount: () => {
+          document.getElementById('att-close')?.addEventListener('click', closeModal);
+        },
+      });
+    } catch (error) {
+      showToast(error?.message || 'دریافت لینک امن فایل ناموفق بود.', 'err');
+    }
+  };
+
   const openReportReviewModal = (report) => {
     openModal({
       title: `رسیدگی به گزارش: ${report.club_name}`,
@@ -114,6 +148,18 @@ export async function renderApplicationsView(container, ctx = {}) {
           <div class="kv-item-label">توضیحات گزارش</div>
           <div class="kv-item-val">${escapeHtml(report.description || '—')}</div>
         </div>
+        ${
+          report.evidence_file_id
+            ? `<div style="margin-bottom:14px;">
+                 <div class="kv-item-label">مدرک پیوست</div>
+                 <div style="margin-top:6px;">
+                   <button type="button" class="btn btn-sm" id="rep-open-evidence">دریافت لینک امن: ${escapeHtml(report.evidence_name || 'فایل')}</button>
+                 </div>
+               </div>`
+            : report.evidence_name
+              ? `<div style="margin-bottom:14px;"><div class="kv-item-label">مدرک پیوست</div><div class="kv-item-val">${escapeHtml(report.evidence_name)} (فایل روی سرور ذخیره نشده)</div></div>`
+              : ''
+        }
         <div class="form-field" style="margin-bottom:14px;">
           <label class="form-label" for="rep-status">وضعیت جدید</label>
           <select id="rep-status" class="select">
@@ -134,6 +180,9 @@ export async function renderApplicationsView(container, ctx = {}) {
       `,
       onMount: () => {
         document.getElementById('rep-cancel')?.addEventListener('click', closeModal);
+        document.getElementById('rep-open-evidence')?.addEventListener('click', () => {
+          openAttachmentModal(report.evidence_file_id, report.evidence_name);
+        });
         document.getElementById('rep-save')?.addEventListener('click', async () => {
           const btn = document.getElementById('rep-save');
           btn.disabled = true;
@@ -276,7 +325,11 @@ export async function renderApplicationsView(container, ctx = {}) {
               return `<tr>
                 <td><div class="cell-primary">${escapeHtml(`${m.applicant_first_name} ${m.applicant_last_name}`.trim())}</div><div class="cell-secondary ltr">${escapeHtml(m.applicant_mobile)}</div></td>
                 <td>${escapeHtml(m.requested_club_name)}</td>
-                <td>${escapeHtml(m.document_name || '—')}</td>
+                <td>${
+                  m.document_file_id
+                    ? `<button type="button" class="btn btn-sm js-mr-doc" data-file-id="${escapeHtml(m.document_file_id)}" data-file-name="${escapeHtml(m.document_name || 'مدرک')}">${escapeHtml(m.document_name || 'مشاهده مدرک')}</button>`
+                    : escapeHtml(m.document_name || '—')
+                }</td>
                 <td><span class="status-text ${st.cls}">${escapeHtml(m.status_label || st.label)}</span></td>
                 <td class="tabular-nums">${escapeHtml(toJalaliDateTime(m.submitted_at))}</td>
                 <td>${finalized ? '<span class="cell-secondary">تعیین تکلیف شده</span>' : `<div class="row-actions">
@@ -287,6 +340,11 @@ export async function renderApplicationsView(container, ctx = {}) {
               </tr>`;
             }).join('')}
           </tbody></table></div>`;
+        host.querySelectorAll('.js-mr-doc').forEach((btn) =>
+          btn.addEventListener('click', () => {
+            openAttachmentModal(btn.dataset.fileId, btn.dataset.fileName);
+          })
+        );
         const byId = new Map(rows.map((x) => [String(x.id), x]));
         host.querySelectorAll('.js-mr-act').forEach((btn) =>
           btn.addEventListener('click', async () => {

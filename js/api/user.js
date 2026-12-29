@@ -23,6 +23,7 @@ export const USER_API_ENDPOINTS = {
   MANAGEMENT_REQUESTS: '/api/user/management-requests/',
   CLUB_REGISTRATIONS: '/api/user/club-registrations/',
   CONTACT: '/api/support/contact/',
+  FILES_UPLOAD: '/api/files/upload/',
 };
 
 function readCsrfCookie() {
@@ -127,6 +128,7 @@ function mapReportItem(row) {
     categoryKey: row.category || 'other',
     category: row.category_label || row.category || '',
     description: row.description || '',
+    evidenceFileId: row.evidence_file_id ? String(row.evidence_file_id) : null,
     evidenceName: row.evidence_name || '',
     statusKey: row.status || 'submitted',
     status: row.status_label || row.status || '',
@@ -146,6 +148,7 @@ function mapManagementRequestItem(row) {
     firstName: row.applicant_first_name || '',
     lastName: row.applicant_last_name || '',
     mobile: row.applicant_mobile || '',
+    documentFileId: row.document_file_id ? String(row.document_file_id) : null,
     documentName: row.document_name || '',
     statusKey: row.status || 'pending',
     status: row.status_label || row.status || '',
@@ -181,11 +184,38 @@ export async function updateUserProfile(payload) {
   };
 }
 
+export async function uploadUserAvatar(file) {
+  const formData = new FormData();
+  formData.append('file', file);
+  const data = await userApiRequest(USER_API_ENDPOINTS.AVATAR, {
+    method: 'POST',
+    body: formData,
+  });
+  return {
+    detail: data?.detail || 'تصویر پروفایل با موفقیت به‌روزرسانی شد.',
+    user: data?.user || null,
+  };
+}
+
 export async function deleteUserAvatar() {
   const data = await userApiRequest(USER_API_ENDPOINTS.AVATAR, { method: 'DELETE' });
   return {
     detail: data?.detail || 'تصویر پروفایل حذف شد.',
     user: data?.user || null,
+  };
+}
+
+export async function uploadPrivateAttachment(file, purpose) {
+  const formData = new FormData();
+  formData.append('purpose', String(purpose || ''));
+  formData.append('file', file);
+  const data = await userApiRequest(USER_API_ENDPOINTS.FILES_UPLOAD, {
+    method: 'POST',
+    body: formData,
+  });
+  return {
+    detail: data?.detail || 'فایل با موفقیت بارگذاری شد.',
+    file: data?.file || null,
   };
 }
 
@@ -308,14 +338,16 @@ export async function fetchUserReports() {
   return Array.isArray(data?.results) ? data.results.map(mapReportItem).filter(Boolean) : [];
 }
 
-export async function createUserReport({ clubId, category, description }) {
+export async function createUserReport({ clubId, category, description, evidenceFileId = null }) {
+  const body = {
+    club_id: clubId,
+    category,
+    description,
+  };
+  if (evidenceFileId) body.evidence_file_id = evidenceFileId;
   const data = await userApiRequest(USER_API_ENDPOINTS.REPORTS, {
     method: 'POST',
-    body: {
-      club_id: clubId,
-      category,
-      description,
-    },
+    body,
   });
   return {
     detail: data?.detail || 'گزارش شما با موفقیت ثبت شد.',
@@ -336,16 +368,19 @@ export async function createUserManagementRequest({
   lastName,
   mobile,
   clubName,
+  documentFileId = null,
 }) {
+  const body = {
+    club_id: clubId || null,
+    applicant_first_name: firstName,
+    applicant_last_name: lastName,
+    applicant_mobile: mobile,
+    requested_club_name: clubName,
+  };
+  if (documentFileId) body.document_file_id = documentFileId;
   const data = await userApiRequest(USER_API_ENDPOINTS.MANAGEMENT_REQUESTS, {
     method: 'POST',
-    body: {
-      club_id: clubId || null,
-      applicant_first_name: firstName,
-      applicant_last_name: lastName,
-      applicant_mobile: mobile,
-      requested_club_name: clubName,
-    },
+    body,
   });
   return {
     detail: data?.detail || 'درخواست مدیریت باشگاه ثبت شد.',

@@ -37,11 +37,14 @@ export async function apiRequest(path, {
 } = {}) {
   const finalHeaders = { ...headers };
 
-  if (body !== undefined && !finalHeaders['Content-Type'] && !finalHeaders['content-type']) {
+  const isFormData = typeof FormData !== 'undefined' && body instanceof FormData;
+
+  if (body !== undefined && !isFormData && !finalHeaders['Content-Type'] && !finalHeaders['content-type']) {
     finalHeaders['Content-Type'] = 'application/json';
   }
 
-  const serializedBody = body === undefined ? undefined : JSON.stringify(body);
+  const serializedBody =
+    body === undefined ? undefined : isFormData ? body : JSON.stringify(body);
   let attempt = 0;
 
   while (true) {

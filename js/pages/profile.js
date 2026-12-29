@@ -16,6 +16,7 @@ import {
   exportUserProfileData,
   fetchUserProfile,
   updateUserProfile,
+  uploadUserAvatar,
 } from '../api/user.js';
 import { validateRequiredText, validateEmail, evaluatePasswordStrength } from '../validation.js';
 import { requireAuthOrRedirect, setupUnsavedChangesGuard } from '../router.js';
@@ -88,7 +89,11 @@ export async function initProfilePage() {
                 ${user.avatar ? '<button type="button" class="btn btn-ghost btn-sm" id="profile-avatar-clear">حذف تصویر</button>' : ''}
               </div>
               <span class="field-hint" id="profile-avatar-hint">
-                آپلود فایل تصویر پس از پیکربندی ذخیره‌سازی امن (Object Storage) فعال می‌شود.
+                ${
+                  backendMode
+                    ? 'فرمت‌های مجاز: JPG، PNG یا WebP. در صورت پیکربندی ذخیره‌سازی امن فایل روی سرور، تصویر مستقیماً ذخیره می‌شود.'
+                    : 'آپلود تصویر در حالت آزمایشی غیرفعال است.'
+                }
               </span>
             </div>
           </div>
@@ -217,51 +222,88 @@ export async function initProfilePage() {
     isDirty = true;
   });
 
-  avatarInput?.addEventListener('change', () => {
+  const bindAvatarClearButton = (btn) => {
+    btn?.addEventListener('click', async () => {
+      if (!backendMode) {
+        if (avatarPreview) avatarPreview.textContent = (user.firstName || 'ک')[0];
+        showToast({ type: 'info', message: 'در نسخه آزمایشی تغییری روی سرور ثبت نشد.' });
+        return;
+      }
+
+      const ok = await confirmDialog({
+        title: 'حذف تصویر پروفایل',
+        message: 'آیا می‌خواهید تصویر فعلی پروفایل خود را حذف کنید؟',
+        confirmLabel: 'حذف تصویر',
+        cancelLabel: 'انصراف',
+        danger: true,
+      });
+      if (!ok) return;
+
+      setButtonLoading(btn, true, 'در حال حذف...');
+      try {
+        const res = await deleteUserAvatar();
+        if (res.user) user = setCachedUser(res.user);
+        if (avatarPreview) avatarPreview.innerHTML = renderAvatarInner(user);
+        btn.remove();
+        showToast({ type: 'success', message: res.detail });
+      } catch (error) {
+        showToast({ type: 'error', message: error?.message || 'حذف تصویر پروفایل ممکن نشد.' });
+      } finally {
+        setButtonLoading(btn, false);
+      }
+    });
+  };
+
+  avatarInput?.addEventListener('change', async () => {
     const file = avatarInput.files?.[0];
     if (!file) return;
     avatarInput.value = '';
-    if (avatarHint) {
-      avatarHint.textContent = backendMode
-        ? 'بارگذاری تصویر روی سرور هنوز غیرفعال است؛ زیرساخت ذخیره‌سازی امن فایل (Object Storage) پیکربندی نشده است.'
-        : `فایل «${file.name}» در نسخه آزمایشی روی سرور بارگذاری نمی‌شود.`;
-    }
-    showToast({
-      type: 'info',
-      message: 'بارگذاری تصویر پروفایل فعلاً به دلیل پیکربندی‌نشدن ذخیره‌سازی فایل غیرفعال است.',
-    });
-  });
 
-  document.getElementById('profile-avatar-clear')?.addEventListener('click', async (event) => {
-    const btn = event.currentTarget;
     if (!backendMode) {
-      if (avatarPreview) avatarPreview.textContent = (user.firstName || 'ک')[0];
-      showToast({ type: 'info', message: 'در نسخه آزمایشی تغییری روی سرور ثبت نشد.' });
+      if (avatarHint) {
+        avatarHint.textContent = `فایل «${file.name}» در نسخه آزمایشی روی سرور بارگذاری نمی‌شود.`;
+      }
+      showToast({
+        type: 'info',
+        message: 'در نسخه آزمایشی امکان بارگذاری تصویر روی سرور وجود ندارد.',
+      });
       return;
     }
 
-    const ok = await confirmDialog({
-      title: 'حذف تصویر پروفایل',
-      message: 'آیا می‌خواهید تصویر فعلی پروفایل خود را حذف کنید؟',
-      confirmLabel: 'حذف تصویر',
-      cancelLabel: 'انصراف',
-      danger: true,
-    });
-    if (!ok) return;
+    if (file.size > 5 * 1024 * 1024) {
+      const msg = 'حجم تصویر پروفایل نباید بیشتر از ۵ مگابایت باشد.';
+      if (avatarHint) avatarHint.textContent = msg;
+      showToast({ type: 'error', message: msg });
+      return;
+    }
 
-    setButtonLoading(btn, true, 'در حال حذف...');
+    if (avatarHint) avatarHint.textContent = 'در حال بارگذاری تصویر پروفایل...';
+    avatarInput.disabled = true;
     try {
-      const res = await deleteUserAvatar();
+      const res = await uploadUserAvatar(file);
       if (res.user) user = setCachedUser(res.user);
       if (avatarPreview) avatarPreview.innerHTML = renderAvatarInner(user);
-      btn.remove();
-      showToast({ type: 'success', message: res.detail });
+      if (avatarHint) avatarHint.textContent = res.detail || 'تصویر پروفایل با موفقیت به‌روزرسانی شد.';
+      showToast({ type: 'success', message: res.detail || 'تصویر پروفایل به‌روزرسانی شد.' });
+      if (user.avatar && !document.getElementById('profile-avatar-clear')) {
+        const clearBtn = document.createElement('button');
+        clearBtn.type = 'button';
+        clearBtn.id = 'profile-avatar-clear';
+        clearBtn.className = 'btn btn-ghost btn-sm';
+        clearBtn.textContent = 'حذف تصویر';
+        avatarInput.parentElement?.appendChild(clearBtn);
+        bindAvatarClearButton(clearBtn);
+      }
     } catch (error) {
-      showToast({ type: 'error', message: error?.message || 'حذف تصویر پروفایل ممکن نشد.' });
+      const message = error?.message || 'بارگذاری تصویر پروفایل ناموفق بود.';
+      if (avatarHint) avatarHint.textContent = message;
+      showToast({ type: error?.status === 501 ? 'info' : 'error', message });
     } finally {
-      setButtonLoading(btn, false);
+      avatarInput.disabled = false;
     }
   });
+
+  bindAvatarClearButton(document.getElementById('profile-avatar-clear'));
 
   setupUnsavedChangesGuard({
     isDirty: () => isDirty,

@@ -233,4 +233,7 @@ export const AdminApi = {
       method: 'PUT',
       body: { permissions },
     }),
+
+  // Authorized file access (public URL or short-lived signed URL)
+  getFileAccess: (fileId) => adminFetch(`/api/files/${encodeURIComponent(fileId)}/access/`),
 };

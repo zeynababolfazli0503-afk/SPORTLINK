@@ -35,6 +35,7 @@ import {
   updateManagedClubHours,
   updateManagedClubInfo,
   updateManagedClubSportsFacilities,
+  uploadManagedClubImage,
 } from '../api/manager.js';
 import { escapeHtml, showToast } from '../components/ui.js';
 
@@ -460,13 +461,36 @@ function initBackendManagerDashboard(root) {
     bodyEl.innerHTML = `
       <div class="card">
         <h2 style="font-size:1.15rem;">مدیریت تصاویر مجموعه</h2>
-        <div class="form-alert is-info" style="margin-bottom:1.25rem;">
+        <div class="form-alert ${storageUploadAvailable ? 'is-success' : 'is-info'}" style="margin-bottom:1.25rem;">
           ${
             storageUploadAvailable
-              ? 'بارگذاری تصویر جدید فعال است.'
-              : 'زیرساخت ذخیره‌سازی امن فایل (Object Storage) و پردازش تصویر هنوز پیکربندی نشده است؛ بارگذاری تصویر جدید موقتاً غیرفعال است، اما می‌توانید تصاویر موجود را مدیریت، مرتب و تصویر اصلی را تعیین کنید.'
+              ? 'بارگذاری تصویر جدید فعال است. می‌توانید تصاویر با فرمت JPG، PNG یا WebP را به گالری اضافه کنید.'
+              : 'زیرساخت ذخیره‌سازی امن فایل (Object Storage) هنوز پیکربندی نشده است؛ بارگذاری تصویر جدید موقتاً غیرفعال است، اما می‌توانید تصاویر موجود را مدیریت، مرتب و تصویر اصلی را تعیین کنید.'
           }
         </div>
+        ${
+          storageUploadAvailable
+            ? `<form id="mgr-img-upload-form" class="form-stack" style="margin-bottom:1.5rem;padding:1rem;border:1px solid var(--border-subtle);border-radius:var(--radius-md);">
+                 <div class="form-row-2">
+                   <div class="form-group">
+                     <label class="form-label" for="mgr-img-file">انتخاب تصویر جدید</label>
+                     <input type="file" id="mgr-img-file" class="form-control" accept="image/jpeg,image/png,image/webp" required />
+                   </div>
+                   <div class="form-group">
+                     <label class="form-label" for="mgr-img-alt">توضیح کوتاه تصویر (اختیاری)</label>
+                     <input type="text" id="mgr-img-alt" class="form-control" maxlength="200" placeholder="مثلاً: سالن بدنسازی اصلی" />
+                   </div>
+                 </div>
+                 <div style="display:flex;align-items:center;justify-content:space-between;gap:1rem;flex-wrap:wrap;">
+                   <label class="check-item">
+                     <input type="checkbox" id="mgr-img-primary" />
+                     <span>به‌عنوان تصویر اصلی مجموعه تنظیم شود</span>
+                   </label>
+                   <button type="submit" class="btn btn-primary btn-sm" id="mgr-img-upload-btn">بارگذاری تصویر</button>
+                 </div>
+               </form>`
+            : ''
+        }
         ${
           images.length === 0
             ? '<p style="color:var(--text-muted);margin:0;">تصویری برای این مجموعه ثبت نشده است.</p>'
@@ -497,6 +521,43 @@ function initBackendManagerDashboard(root) {
         }
       </div>
     `;
+
+    bodyEl.querySelector('#mgr-img-upload-form')?.addEventListener('submit', async (event) => {
+      event.preventDefault();
+      const fileInput = bodyEl.querySelector('#mgr-img-file');
+      const altInput = bodyEl.querySelector('#mgr-img-alt');
+      const primaryInput = bodyEl.querySelector('#mgr-img-primary');
+      const uploadBtn = bodyEl.querySelector('#mgr-img-upload-btn');
+      const file = fileInput?.files?.[0];
+      if (!file) {
+        showToast({ type: 'error', message: 'لطفاً یک فایل تصویری انتخاب کنید.' });
+        return;
+      }
+      if (uploadBtn) {
+        uploadBtn.disabled = true;
+        uploadBtn.textContent = 'در حال بارگذاری...';
+      }
+      try {
+        const res = await uploadManagedClubImage(file, {
+          altText: altInput?.value || '',
+          isPrimary: Boolean(primaryInput?.checked),
+        });
+        const refreshed = await fetchManagedClub();
+        if (refreshed.club) club = refreshed.club;
+        editHistory = await fetchManagedClubHistory(50);
+        showToast({ type: 'success', message: res.detail });
+        render();
+      } catch (err) {
+        showToast({
+          type: err?.status === 501 ? 'info' : 'error',
+          message: err?.message || 'بارگذاری تصویر ناموفق بود.',
+        });
+        if (uploadBtn) {
+          uploadBtn.disabled = false;
+          uploadBtn.textContent = 'بارگذاری تصویر';
+        }
+      }
+    });
 
     bodyEl.querySelectorAll('.js-img-primary').forEach((btn) => {
       btn.addEventListener('click', async () => {

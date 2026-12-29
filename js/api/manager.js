@@ -113,6 +113,21 @@ export async function fetchManagedClubImages() {
   };
 }
 
+export async function uploadManagedClubImage(file, { altText = '', isPrimary = false } = {}) {
+  const formData = new FormData();
+  formData.append('file', file);
+  if (altText) formData.append('alt_text', String(altText).trim().slice(0, 200));
+  if (isPrimary) formData.append('is_primary', 'true');
+  const data = await managerApiRequest(MANAGER_API_ENDPOINTS.IMAGES, {
+    method: 'POST',
+    body: formData,
+  });
+  return {
+    detail: data?.detail || 'تصویر با موفقیت به گالری باشگاه اضافه شد.',
+    image: data?.image || null,
+  };
+}
+
 export async function setPrimaryManagedClubImage(imageId) {
   const data = await managerApiRequest(
     `${MANAGER_API_ENDPOINTS.IMAGES}${encodeURIComponent(String(imageId))}/primary/`,

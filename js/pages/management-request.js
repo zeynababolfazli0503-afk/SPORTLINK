@@ -12,6 +12,7 @@ import {
   createUserManagementRequest,
   fetchUserClubRegistrations,
   fetchUserManagementRequests,
+  uploadPrivateAttachment,
 } from '../api/user.js';
 import { MASHHAD_NEIGHBORHOODS, CLUB_TYPES } from '../data.js';
 import { validateRequiredText, validateIranianMobile } from '../validation.js';
@@ -36,6 +37,7 @@ export async function initManagementRequestPage() {
   const submitBtn = document.getElementById('mr-submit-btn');
   const listEl = document.getElementById('mr-requests-list');
   const statusEl = document.getElementById('management-demo-status');
+  const documentInput = document.getElementById('mr-document');
 
   const newClubForm = document.getElementById('new-club-register-form');
   const ncNeighborhood = document.getElementById('nc-neighborhood');
@@ -216,15 +218,31 @@ export async function initManagementRequestPage() {
       return;
     }
 
+    const documentFile = documentInput?.files?.[0] || null;
+    if (documentFile && documentFile.size > 10 * 1024 * 1024) {
+      if (statusEl) {
+        statusEl.className = 'form-alert is-error';
+        statusEl.textContent = 'حجم فایل مدرک نباید بیشتر از ۱۰ مگابایت باشد.';
+        statusEl.hidden = false;
+      }
+      return;
+    }
+
     submitting = true;
     setButtonLoading(submitBtn, true, 'در حال ثبت درخواست...');
     try {
+      let documentFileId = null;
+      if (documentFile) {
+        const uploadRes = await uploadPrivateAttachment(documentFile, 'management_document');
+        documentFileId = uploadRes?.file?.id || null;
+      }
       const res = await createUserManagementRequest({
         clubId: clubSelectEl?.value || null,
         firstName: fn.normalized,
         lastName: ln.normalized,
         mobile: mob.normalized,
         clubName: cn.normalized,
+        documentFileId,
       });
       formEl.reset();
       if (firstEl) firstEl.value = user.firstName || '';
@@ -239,7 +257,7 @@ export async function initManagementRequestPage() {
       void renderRequests();
     } catch (err) {
       if (statusEl) {
-        statusEl.className = `form-alert ${err?.status === 0 ? 'is-info' : 'is-error'}`;
+        statusEl.className = `form-alert ${err?.status === 0 || err?.status === 501 ? 'is-info' : 'is-error'}`;
         statusEl.textContent = err?.message || 'ثبت درخواست مدیریت ممکن نشد.';
         statusEl.hidden = false;
       }
