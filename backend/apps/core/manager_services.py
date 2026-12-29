@@ -229,6 +229,25 @@ def _resolve_owned_club_row(user_id: str, *, requested_club_id: str | None = Non
     return row
 
 
+def _lock_owned_club_row(cursor: Any, club_id: str, user_id: str) -> None:
+    """Re-verify ownership under row lock inside a transaction to prevent revoke TOCTOU races."""
+    cursor.execute(
+        """
+        SELECT id
+        FROM clubs
+        WHERE id = %s AND manager_user_id = %s AND deleted_at IS NULL
+        FOR UPDATE
+        """,
+        [club_id, str(user_id)],
+    )
+    if cursor.fetchone() is None:
+        raise ManagerFeatureError(
+            "شما مجوز ویرایش این باشگاه را ندارید.",
+            status_code=403,
+            code="club_access_denied",
+        )
+
+
 def _fetch_club_relations(club_id: str) -> dict[str, Any]:
     with connection.cursor() as cursor:
         cursor.execute(
@@ -574,6 +593,7 @@ def update_managed_club_sports_facilities(user_id: str, data: Mapping[str, Any])
 
     with transaction.atomic():
         with connection.cursor() as cursor:
+            _lock_owned_club_row(cursor, club_id, user_id)
             if raw_sports is not None:
                 if sport_ids:
                     placeholders = ", ".join(["%s"] * len(sport_ids))
@@ -690,6 +710,7 @@ def update_managed_club_hours(user_id: str, data: Mapping[str, Any]) -> dict[str
 
     with transaction.atomic():
         with connection.cursor() as cursor:
+            _lock_owned_club_row(cursor, club_id, user_id)
             for day, (is_closed, open_t, close_t, note) in normalized.items():
                 cursor.execute(
                     """
@@ -729,6 +750,7 @@ def set_primary_managed_club_image(user_id: str, image_id: str) -> list[dict[str
 
     with transaction.atomic():
         with connection.cursor() as cursor:
+            _lock_owned_club_row(cursor, club_id, user_id)
             cursor.execute(
                 "SELECT id FROM club_images WHERE id = %s AND club_id = %s FOR UPDATE",
                 [img_uuid, club_id],
@@ -764,6 +786,7 @@ def reorder_managed_club_images(user_id: str, ordered_ids: object) -> list[dict[
 
     with transaction.atomic():
         with connection.cursor() as cursor:
+            _lock_owned_club_row(cursor, club_id, user_id)
             cursor.execute("SELECT id FROM club_images WHERE club_id = %s FOR UPDATE", [club_id])
             existing = {str(r[0]) for r in cursor.fetchall()}
             if set(parsed_ids) != existing:
@@ -790,6 +813,7 @@ def delete_managed_club_image(user_id: str, image_id: str) -> list[dict[str, Any
 
     with transaction.atomic():
         with connection.cursor() as cursor:
+            _lock_owned_club_row(cursor, club_id, user_id)
             cursor.execute(
                 "SELECT id, is_primary FROM club_images WHERE club_id = %s ORDER BY sort_order ASC, created_at ASC FOR UPDATE",
                 [club_id],
@@ -989,6 +1013,7 @@ def create_managed_club_change_request(user_id: str, data: Mapping[str, Any]) ->
 
     with transaction.atomic():
         with connection.cursor() as cursor:
+            _lock_owned_club_row(cursor, club_id, user_id)
             cursor.execute(
                 """
                 SELECT id FROM club_change_requests
@@ -1066,6 +1091,7 @@ def delete_pending_change_request(user_id: str, request_id: str) -> None:
 
     with transaction.atomic():
         with connection.cursor() as cursor:
+            _lock_owned_club_row(cursor, club_id, user_id)
             cursor.execute(
                 """
                 SELECT field_label, status

@@ -860,29 +860,51 @@ def update_super_admin_club(actor: User, club_id: str, data: Mapping[str, Any]) 
                 params.append(str(data.get("telegram_handle") or "").strip()[:100])
 
             if "neighborhood_id" in data:
+                raw_nid = data.get("neighborhood_id")
+                if isinstance(raw_nid, bool):
+                    raise AdminPanelError("شناسه محله نامعتبر است.", field="neighborhood_id")
                 try:
-                    nid = int(data.get("neighborhood_id"))
+                    nid = int(raw_nid)
                 except (TypeError, ValueError) as exc:
                     raise AdminPanelError("شناسه محله نامعتبر است.", field="neighborhood_id") from exc
                 cursor.execute(
-                    "SELECT id FROM neighborhoods WHERE id = %s AND city_id = %s LIMIT 1",
+                    "SELECT id, is_active FROM neighborhoods WHERE id = %s AND city_id = %s LIMIT 1",
                     [nid, int(cur_row[2])],
                 )
-                if cursor.fetchone() is None:
+                hood_row = cursor.fetchone()
+                if hood_row is None:
                     raise AdminPanelError("محله انتخاب‌شده متعلق به این شهر نیست.", field="neighborhood_id")
+                if not bool(hood_row[1]) and nid != int(cur_row[3]):
+                    raise AdminPanelError(
+                        "امکان انتساب محله غیرفعال به باشگاه وجود ندارد.",
+                        status_code=400,
+                        code="inactive_neighborhood",
+                        field="neighborhood_id",
+                    )
                 assignments.append("neighborhood_id = %s")
                 params.append(nid)
                 if nid != int(cur_row[3]):
                     changes["neighborhood_id"] = {"old": int(cur_row[3]), "new": nid}
 
             if "club_type_id" in data:
+                raw_ctid = data.get("club_type_id")
+                if isinstance(raw_ctid, bool):
+                    raise AdminPanelError("شناسه نوع مجموعه نامعتبر است.", field="club_type_id")
                 try:
-                    ctid = int(data.get("club_type_id"))
+                    ctid = int(raw_ctid)
                 except (TypeError, ValueError) as exc:
                     raise AdminPanelError("شناسه نوع مجموعه نامعتبر است.", field="club_type_id") from exc
-                cursor.execute("SELECT id FROM club_types WHERE id = %s LIMIT 1", [ctid])
-                if cursor.fetchone() is None:
+                cursor.execute("SELECT id, is_active FROM club_types WHERE id = %s LIMIT 1", [ctid])
+                ct_row = cursor.fetchone()
+                if ct_row is None:
                     raise AdminPanelError("نوع مجموعه انتخاب‌شده یافت نشد.", field="club_type_id")
+                if not bool(ct_row[1]) and ctid != int(cur_row[4]):
+                    raise AdminPanelError(
+                        "امکان انتساب نوع مجموعه غیرفعال به باشگاه وجود ندارد.",
+                        status_code=400,
+                        code="inactive_club_type",
+                        field="club_type_id",
+                    )
                 assignments.append("club_type_id = %s")
                 params.append(ctid)
                 if ctid != int(cur_row[4]):

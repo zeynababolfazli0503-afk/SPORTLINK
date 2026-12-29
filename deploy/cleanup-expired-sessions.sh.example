@@ -1,0 +1,34 @@
+#!/usr/bin/env bash
+# Example expired-session cleanup script for SPORTLINK (Production).
+# Copy to /usr/local/sbin/sportlink-cleanup-sessions.sh, chmod 750, and
+# schedule daily via cron or a systemd timer.
+#
+# Uses the existing `SessionStore.clear_expired()` implementation which deletes
+# rows in `user_sessions` that are expired or were revoked more than 30 days ago.
+# Django's `settings.py` loads `${APP_DIR}/.env` automatically.
+
+set -euo pipefail
+umask 077
+
+APP_DIR="${APP_DIR:-/opt/sportlink}"
+BACKEND_DIR="${APP_DIR}/backend"
+PYTHON_BIN="${PYTHON_BIN:-${BACKEND_DIR}/.venv/bin/python}"
+MANAGE_PY="${BACKEND_DIR}/manage.py"
+
+if [[ ! -x "${PYTHON_BIN}" ]]; then
+  echo "ERROR: Python binary not found or not executable: ${PYTHON_BIN}" >&2
+  exit 1
+fi
+
+if [[ ! -f "${MANAGE_PY}" ]]; then
+  echo "ERROR: Django manage.py not found: ${MANAGE_PY}" >&2
+  exit 1
+fi
+
+export DJANGO_SETTINGS_MODULE="config.settings"
+export PYTHONPATH="${BACKEND_DIR}${PYTHONPATH:+:${PYTHONPATH}}"
+
+"${PYTHON_BIN}" "${MANAGE_PY}" shell -c \
+  "from apps.accounts.session_store import SessionStore; SessionStore.clear_expired()"
+
+echo "Expired and old revoked sessions cleaned up successfully."

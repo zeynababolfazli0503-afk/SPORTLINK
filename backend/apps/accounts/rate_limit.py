@@ -52,6 +52,10 @@ AUTH_RATE_LIMITS: dict[str, tuple[RateLimitRule, RateLimitRule]] = {
         RateLimitRule(scope="login_ip", limit=15, window_seconds=900),
         RateLimitRule(scope="login_id", limit=6, window_seconds=900),
     ),
+    "register": (
+        RateLimitRule(scope="reg_ip", limit=10, window_seconds=900),
+        RateLimitRule(scope="reg_mobile", limit=5, window_seconds=900),
+    ),
     "otp_request": (
         RateLimitRule(scope="otp_req_ip", limit=8, window_seconds=900),
         RateLimitRule(scope="otp_req_mobile", limit=4, window_seconds=900),

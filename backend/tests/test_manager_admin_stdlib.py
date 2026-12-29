@@ -255,7 +255,7 @@ class ManagerServicesTests(unittest.TestCase):
         club_id = str(uuid.uuid4())
         img_id = str(uuid.uuid4())
         cur = _ScriptCursor(
-            fetchone_seq=[_fake_club_row(club_id)],
+            fetchone_seq=[_fake_club_row(club_id), (club_id,)],
             fetchall_seq=[[(img_id, True)]],
         )
         with (
@@ -278,7 +278,7 @@ class ManagerServicesTests(unittest.TestCase):
                 )
         self.assertEqual(ctx.exception.code, "invalid_field_key")
 
-        cur2 = _ScriptCursor(fetchone_seq=[_fake_club_row(club_id), (str(uuid.uuid4()),)])
+        cur2 = _ScriptCursor(fetchone_seq=[_fake_club_row(club_id), (club_id,), (str(uuid.uuid4()),)])
         with (
             mock.patch.object(manager_services.connection, "cursor", return_value=cur2),
             mock.patch.object(manager_services.transaction, "atomic", side_effect=lambda: nullcontext()),

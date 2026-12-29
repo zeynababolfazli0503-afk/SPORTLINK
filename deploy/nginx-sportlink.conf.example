@@ -25,10 +25,17 @@ server {
     # Allow 10 MB private evidence/document uploads + multipart overhead
     client_max_body_size 12m;
 
-    # Baseline security headers (HSTS is also emitted by Django in production)
+    # Baseline security headers (HSTS is emitted by Django in production)
     add_header X-Content-Type-Options "nosniff" always;
     add_header X-Frame-Options "DENY" always;
     add_header Referrer-Policy "strict-origin-when-cross-origin" always;
+
+    # Custom Persian 404 page for missing MPA routes and assets
+    error_page 404 /pages/404.html;
+
+    location = /pages/404.html {
+        internal;
+    }
 
     # Block dotfiles and sensitive paths
     location ~ /\. {
@@ -43,7 +50,7 @@ server {
         proxy_set_header Host $host;
         proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-        # Overwrite client X-Forwarded-Proto so Django TRUST_PROXY_SSL stays trustworthy
+        # Overwrite client X-Forwarded-Proto so DJANGO_TRUST_PROXY_SSL stays trustworthy
         proxy_set_header X-Forwarded-Proto $scheme;
         proxy_connect_timeout 10s;
         proxy_read_timeout 60s;
@@ -55,18 +62,37 @@ server {
         return 301 /admin/;
     }
 
-    location /admin/ {
-        try_files $uri $uri/ /admin/index.html;
+    location = /admin/ {
+        try_files /admin/index.html =404;
     }
 
-    # Public MPA pages and static assets
-    location / {
-        try_files $uri $uri/ /index.html;
+    location /admin/ {
+        try_files $uri =404;
+    }
+
+    # Explicit HTML pages directory
+    location /pages/ {
+        try_files $uri =404;
     }
 
     # Immutable cache for Vite hashed assets
+    # Note: Nginx drops server-level add_header directives inside a location that defines its own add_header,
+    # so security headers are repeated explicitly here.
     location /assets/ {
         expires 30d;
-        add_header Cache-Control "public, immutable";
+        add_header Cache-Control "public, immutable" always;
+        add_header X-Content-Type-Options "nosniff" always;
+        add_header X-Frame-Options "DENY" always;
+        add_header Referrer-Policy "strict-origin-when-cross-origin" always;
+        try_files $uri =404;
+    }
+
+    # Home entry and clean extensionless MPA routes (e.g. /clubs -> /pages/clubs.html)
+    location = / {
+        try_files /index.html =404;
+    }
+
+    location / {
+        try_files $uri /pages$uri.html =404;
     }
 }

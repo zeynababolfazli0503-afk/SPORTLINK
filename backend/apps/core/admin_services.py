@@ -177,7 +177,7 @@ def _validate_internal_or_https_link(raw: object) -> str:
     text = str(raw or "").strip() or "/pages/notifications.html"
     if len(text) > 500:
         raise AdminPanelError("نشانی لینک بیش از حد طولانی است.", field="target_link")
-    if text.startswith("/") and not text.startswith("//"):
+    if text.startswith("/") and not text.startswith(("//", "/\\")):
         return text
     parsed = urlparse(text)
     if parsed.scheme in {"http", "https"} and parsed.netloc:
@@ -1073,12 +1073,24 @@ def review_admin_management_request(
                     )
 
                 cursor.execute(
-                    "SELECT role FROM users WHERE id = %s AND deleted_at IS NULL FOR UPDATE",
+                    "SELECT role, is_active FROM users WHERE id = %s AND deleted_at IS NULL FOR UPDATE",
                     [applicant_id],
                 )
                 user_row = cursor.fetchone()
                 if user_row is None:
                     raise AdminPanelError("کاربر متقاضی یافت نشد.", status_code=404, code="user_not_found")
+                if not bool(user_row[1]):
+                    raise AdminPanelError(
+                        "امکان تأیید درخواست مدیریت برای حساب کاربری غیرفعال وجود ندارد.",
+                        status_code=400,
+                        code="user_inactive",
+                    )
+                if str(user_row[0]) in {UserRole.SUPER_ADMIN, UserRole.SUB_ADMIN}:
+                    raise AdminPanelError(
+                        "امکان انتساب مستقیم باشگاه به حساب مدیر سامانه وجود ندارد.",
+                        status_code=400,
+                        code="invalid_target_role",
+                    )
 
                 try:
                     cursor.execute(
@@ -1264,11 +1276,42 @@ def review_admin_change_request(
 
             if status_str == "approved":
                 if field_key == "name":
-                    cursor.execute("UPDATE clubs SET name = %s, updated_at = NOW() WHERE id = %s", [new_value_text, club_id])
+                    name_res = validate_required_text(new_value_text, "نام باشگاه", min_len=2, max_len=120)
+                    if not name_res.valid:
+                        raise AdminPanelError(name_res.message, status_code=400, code="invalid_change_payload")
+                    cursor.execute(
+                        "SELECT id FROM clubs WHERE id = %s AND deleted_at IS NULL FOR UPDATE",
+                        [club_id],
+                    )
+                    if cursor.fetchone() is None:
+                        raise AdminPanelError("باشگاه مرتبط یافت نشد یا حذف شده است.", status_code=404, code="club_not_found")
+                    cursor.execute("UPDATE clubs SET name = %s, updated_at = NOW() WHERE id = %s", [name_res.normalized, club_id])
                 elif field_key == "fullAddress":
-                    cursor.execute("UPDATE clubs SET full_address = %s, updated_at = NOW() WHERE id = %s", [new_value_text, club_id])
+                    addr_res = validate_required_text(new_value_text, "آدرس مجموعه", min_len=5, max_len=300)
+                    if not addr_res.valid:
+                        raise AdminPanelError(addr_res.message, status_code=400, code="invalid_change_payload")
+                    cursor.execute(
+                        "SELECT id FROM clubs WHERE id = %s AND deleted_at IS NULL FOR UPDATE",
+                        [club_id],
+                    )
+                    if cursor.fetchone() is None:
+                        raise AdminPanelError("باشگاه مرتبط یافت نشد یا حذف شده است.", status_code=404, code="club_not_found")
+                    cursor.execute("UPDATE clubs SET full_address = %s, updated_at = NOW() WHERE id = %s", [addr_res.normalized, club_id])
                 elif field_key == "phone":
-                    cursor.execute("UPDATE clubs SET phone = %s, updated_at = NOW() WHERE id = %s", [new_value_text, club_id])
+                    clean_phone = new_value_text.strip()
+                    if not PHONE_RE.match(clean_phone):
+                        raise AdminPanelError(
+                            "شماره تماس ثبت‌شده در درخواست تغییر معتبر نیست.",
+                            status_code=400,
+                            code="invalid_change_payload",
+                        )
+                    cursor.execute(
+                        "SELECT id FROM clubs WHERE id = %s AND deleted_at IS NULL FOR UPDATE",
+                        [club_id],
+                    )
+                    if cursor.fetchone() is None:
+                        raise AdminPanelError("باشگاه مرتبط یافت نشد یا حذف شده است.", status_code=404, code="club_not_found")
+                    cursor.execute("UPDATE clubs SET phone = %s, updated_at = NOW() WHERE id = %s", [clean_phone, club_id])
                 elif field_key == "priceInfo":
                     if proposed_payload and proposed_payload.get("has_price"):
                         pmin_raw = proposed_payload.get("price_min_toman")
@@ -1295,6 +1338,12 @@ def review_admin_change_request(
                                 status_code=400,
                                 code="invalid_price_payload",
                             )
+                        cursor.execute(
+                            "SELECT id FROM clubs WHERE id = %s AND deleted_at IS NULL FOR UPDATE",
+                            [club_id],
+                        )
+                        if cursor.fetchone() is None:
+                            raise AdminPanelError("باشگاه مرتبط یافت نشد یا حذف شده است.", status_code=404, code="club_not_found")
                         plabel = str(proposed_payload.get("price_label") or new_value_text)[:120]
                         cursor.execute(
                             """
@@ -1305,7 +1354,30 @@ def review_admin_change_request(
                             """,
                             [pmin, pmax, plabel, club_id],
                         )
+                    elif proposed_payload is not None and proposed_payload.get("has_price") is False:
+                        cursor.execute(
+                            "SELECT id FROM clubs WHERE id = %s AND deleted_at IS NULL FOR UPDATE",
+                            [club_id],
+                        )
+                        if cursor.fetchone() is None:
+                            raise AdminPanelError("باشگاه مرتبط یافت نشد یا حذف شده است.", status_code=404, code="club_not_found")
+                        plabel = str(proposed_payload.get("price_label") or new_value_text or "استعلام قیمت")[:120]
+                        cursor.execute(
+                            """
+                            UPDATE clubs
+                            SET has_price = FALSE, price_min_toman = NULL, price_max_toman = NULL,
+                                price_label = %s, updated_at = NOW()
+                            WHERE id = %s
+                            """,
+                            [plabel, club_id],
+                        )
                     else:
+                        cursor.execute(
+                            "SELECT id FROM clubs WHERE id = %s AND deleted_at IS NULL FOR UPDATE",
+                            [club_id],
+                        )
+                        if cursor.fetchone() is None:
+                            raise AdminPanelError("باشگاه مرتبط یافت نشد یا حذف شده است.", status_code=404, code="club_not_found")
                         cursor.execute(
                             """
                             UPDATE clubs
@@ -1315,7 +1387,16 @@ def review_admin_change_request(
                             [new_value_text[:120], club_id],
                         )
                 elif field_key == "customFacility":
-                    cursor.execute("SELECT id FROM facilities WHERE LOWER(name) = LOWER(%s) LIMIT 1", [new_value_text])
+                    fac_res = validate_required_text(new_value_text, "عنوان امکان سفارشی", min_len=2, max_len=100)
+                    if not fac_res.valid:
+                        raise AdminPanelError(fac_res.message, status_code=400, code="invalid_change_payload")
+                    cursor.execute(
+                        "SELECT id FROM clubs WHERE id = %s AND deleted_at IS NULL FOR UPDATE",
+                        [club_id],
+                    )
+                    if cursor.fetchone() is None:
+                        raise AdminPanelError("باشگاه مرتبط یافت نشد یا حذف شده است.", status_code=404, code="club_not_found")
+                    cursor.execute("SELECT id FROM facilities WHERE LOWER(name) = LOWER(%s) LIMIT 1", [fac_res.normalized])
                     existing_fac = cursor.fetchone()
                     if existing_fac:
                         fac_id = str(existing_fac[0])
@@ -1326,7 +1407,7 @@ def review_admin_change_request(
                             INSERT INTO facilities (id, name, is_standard, display_order, is_active)
                             VALUES (%s, %s, FALSE, 99, TRUE)
                             """,
-                            [fac_id, new_value_text[:100]],
+                            [fac_id, fac_res.normalized],
                         )
                     cursor.execute(
                         """
@@ -1743,29 +1824,48 @@ def get_platform_settings() -> dict[str, Any]:
 def update_platform_settings(actor: User, data: Mapping[str, Any]) -> dict[str, Any]:
     if not isinstance(data, Mapping):
         raise AdminPanelError("بدنه درخواست نامعتبر است.", code="invalid_body")
-    current = get_platform_settings()
-
-    site_notice = str(data.get("site_notice", current["site_notice"]) or "").strip()
-    if len(site_notice) > 500:
-        raise AdminPanelError("متن اطلاع‌رسانی پلتفرم نباید بیش از ۵۰۰ کاراکتر باشد.", field="site_notice")
-
-    allow_reg = data.get("allow_club_registration", current["allow_club_registration"])
-    if not isinstance(allow_reg, bool):
-        raise AdminPanelError("فیلد allow_club_registration باید boolean باشد.", field="allow_club_registration")
-
-    sound_enabled = data.get("notification_sound_enabled", current["notification_sound_enabled"])
-    if not isinstance(sound_enabled, bool):
-        raise AdminPanelError("فیلد notification_sound_enabled باید boolean باشد.", field="notification_sound_enabled")
-
-    try:
-        timeout_mins = int(data.get("session_timeout_minutes", current["session_timeout_minutes"]))
-    except (TypeError, ValueError) as exc:
-        raise AdminPanelError("مدت انقضای نشست معتبر نیست.", field="session_timeout_minutes") from exc
-    if timeout_mins < 5 or timeout_mins > 1440:
-        raise AdminPanelError("مدت انقضای نشست باید بین ۵ تا ۱۴۴۰ دقیقه باشد.", field="session_timeout_minutes")
 
     with transaction.atomic():
         with connection.cursor() as cursor:
+            cursor.execute(
+                """
+                SELECT site_notice, allow_club_registration, session_timeout_minutes,
+                       notification_sound_enabled
+                FROM platform_settings
+                WHERE id = 1
+                FOR UPDATE
+                """
+            )
+            row = cursor.fetchone()
+            current = {
+                "site_notice": str(row[0] or "") if row else "",
+                "allow_club_registration": bool(row[1]) if row else True,
+                "session_timeout_minutes": int(row[2] or 30) if row else 30,
+                "notification_sound_enabled": bool(row[3]) if row else False,
+            }
+
+            site_notice = str(data.get("site_notice", current["site_notice"]) or "").strip()
+            if len(site_notice) > 500:
+                raise AdminPanelError("متن اطلاع‌رسانی پلتفرم نباید بیش از ۵۰۰ کاراکتر باشد.", field="site_notice")
+
+            allow_reg = data.get("allow_club_registration", current["allow_club_registration"])
+            if not isinstance(allow_reg, bool):
+                raise AdminPanelError("فیلد allow_club_registration باید boolean باشد.", field="allow_club_registration")
+
+            sound_enabled = data.get("notification_sound_enabled", current["notification_sound_enabled"])
+            if not isinstance(sound_enabled, bool):
+                raise AdminPanelError("فیلد notification_sound_enabled باید boolean باشد.", field="notification_sound_enabled")
+
+            raw_timeout = data.get("session_timeout_minutes", current["session_timeout_minutes"])
+            if isinstance(raw_timeout, bool):
+                raise AdminPanelError("مدت انقضای نشست معتبر نیست.", field="session_timeout_minutes")
+            try:
+                timeout_mins = int(raw_timeout)
+            except (TypeError, ValueError) as exc:
+                raise AdminPanelError("مدت انقضای نشست معتبر نیست.", field="session_timeout_minutes") from exc
+            if timeout_mins < 5 or timeout_mins > 1440:
+                raise AdminPanelError("مدت انقضای نشست باید بین ۵ تا ۱۴۴۰ دقیقه باشد.", field="session_timeout_minutes")
+
             cursor.execute(
                 """
                 INSERT INTO platform_settings (
@@ -1790,8 +1890,17 @@ def update_platform_settings(actor: User, data: Mapping[str, Any]) -> dict[str, 
             target_type="platform_settings",
             target_id="1",
             metadata={
-                "allow_club_registration": allow_reg,
-                "session_timeout_minutes": timeout_mins,
+                "previous": {
+                    "allow_club_registration": current["allow_club_registration"],
+                    "session_timeout_minutes": current["session_timeout_minutes"],
+                    "notification_sound_enabled": current["notification_sound_enabled"],
+                },
+                "new": {
+                    "allow_club_registration": allow_reg,
+                    "session_timeout_minutes": timeout_mins,
+                    "notification_sound_enabled": sound_enabled,
+                },
+                "site_notice_changed": site_notice != current["site_notice"],
             },
         )
     return get_platform_settings()

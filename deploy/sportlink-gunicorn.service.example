@@ -7,7 +7,9 @@ After=network.target postgresql.service redis-server.service
 Wants=postgresql.service redis-server.service
 
 [Service]
-Type=notify
+# Use Type=simple because standard Gunicorn does not send systemd sd_notify heartbeats
+# without extra integration; Type=notify causes `systemctl start` to hang until timeout.
+Type=simple
 User=sportlink
 Group=www-data
 WorkingDirectory=/opt/sportlink/backend
@@ -17,6 +19,8 @@ ExecStart=/opt/sportlink/backend/.venv/bin/gunicorn \
     --bind 127.0.0.1:8000 \
     --workers 3 \
     --timeout 60 \
+    --graceful-timeout 30 \
+    --capture-output \
     --access-logfile - \
     --error-logfile -
 Restart=on-failure

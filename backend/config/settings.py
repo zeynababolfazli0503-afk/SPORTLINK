@@ -14,6 +14,7 @@ import os
 from pathlib import Path
 
 from config.env_validation import build_cache_config, validate_env_config
+from config.logging_config import build_logging_config
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 PROJECT_ROOT = BASE_DIR.parent
@@ -220,3 +221,5 @@ REST_FRAMEWORK = {
     ],
     "EXCEPTION_HANDLER": "config.exceptions.sportlink_exception_handler",
 }
+
+LOGGING = build_logging_config(debug=DEBUG)

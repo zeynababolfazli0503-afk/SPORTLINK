@@ -314,10 +314,18 @@ export async function renderClubsView(container, ctx = {}) {
       const selectedSports = new Set((club.sports || []).map((s) => String(s.id)));
 
       const hoodOpts = state.catalog.neighborhoods
-        .map((n) => `<option value="${escapeHtml(n.id)}" ${Number(n.id) === Number(club.neighborhood_id) ? 'selected' : ''}>${escapeHtml(n.name)}</option>`)
+        .filter((n) => n.is_active || Number(n.id) === Number(club.neighborhood_id))
+        .map((n) => {
+          const label = n.is_active ? n.name : `${n.name} (غیرفعال)`;
+          return `<option value="${escapeHtml(n.id)}" ${Number(n.id) === Number(club.neighborhood_id) ? 'selected' : ''}>${escapeHtml(label)}</option>`;
+        })
         .join('');
       const typeOpts = state.catalog.clubTypes
-        .map((t) => `<option value="${escapeHtml(t.id)}" ${Number(t.id) === Number(club.club_type_id) ? 'selected' : ''}>${escapeHtml(t.name)}</option>`)
+        .filter((t) => t.is_active || Number(t.id) === Number(club.club_type_id))
+        .map((t) => {
+          const label = t.is_active ? t.name : `${t.name} (غیرفعال)`;
+          return `<option value="${escapeHtml(t.id)}" ${Number(t.id) === Number(club.club_type_id) ? 'selected' : ''}>${escapeHtml(label)}</option>`;
+        })
         .join('');
       const sportBoxes = state.catalog.sports
         .map(

@@ -530,5 +530,90 @@ class CatalogDetailWiringTests(unittest.TestCase):
             self.assertEqual(methods, {"GET"}, function_name)
 
 
+class InactiveSportsFilteringTests(unittest.TestCase):
+    def test_public_club_card_and_detail_exclude_inactive_sports(self):
+        row = detail_row()
+        connection = use_row(row)
+
+        catalog_module.fetch_club(str(row["id"]))
+        detail_sql, _ = connection.cursor_obj.executed[0]
+        self.assertIn("WHERE cs.club_id = c.id AND s.is_active = TRUE", detail_sql)
+
+        list_conn = use_row(row)
+        list_conn.cursor_obj.fetchone = lambda: (1,)
+        list_conn.cursor_obj.fetchall = lambda: [tuple(row[column] for column in COLUMNS)]
+        query = catalog_module.parse_catalog_query(
+            q=None,
+            city="mashhad",
+            neighborhood=None,
+            sport=None,
+            type=None,
+            price="all",
+            fac=(),
+            sort="relevant",
+            page="1",
+            page_size="12",
+        )
+        catalog_module.fetch_clubs(query)
+        page_sql, _ = list_conn.cursor_obj.executed[1]
+        self.assertIn("WHERE cs.club_id = c.id AND s.is_active = TRUE", page_sql)
+
+    def test_public_club_search_and_sport_filter_exclude_inactive_sports(self):
+        row = detail_row()
+        connection = use_row(row)
+        connection.cursor_obj.fetchone = lambda: (1,)
+        connection.cursor_obj.fetchall = lambda: [tuple(row[column] for column in COLUMNS)]
+
+        query = catalog_module.parse_catalog_query(
+            q="futsal",
+            city="mashhad",
+            neighborhood=None,
+            sport="futsal",
+            type=None,
+            price="all",
+            fac=(),
+            sort="relevant",
+            page="1",
+            page_size="12",
+        )
+        catalog_module.fetch_clubs(query)
+
+        count_sql, count_params = connection.cursor_obj.executed[0]
+        page_sql, page_params = connection.cursor_obj.executed[1]
+
+        for sql in (count_sql, page_sql):
+            self.assertIn(
+                "WHERE cs.club_id = c.id AND s.is_active = TRUE AND s.name ILIKE %s ESCAPE '\\'",
+                sql,
+            )
+            self.assertIn(
+                "WHERE cs.club_id = c.id AND s.is_active = TRUE AND (s.id = %s OR s.name = %s)",
+                sql,
+            )
+        self.assertEqual(count_params[:1], ("mashhad",))
+        self.assertEqual(count_params[1:6], ("%futsal%",) * 5)
+        self.assertEqual(count_params[6:8], ("futsal", "futsal"))
+        self.assertEqual(page_params[:8], count_params[:8])
+
+    def test_admin_deactivation_preserves_club_sports_and_super_admin_retains_history(self):
+        admin_src = (BACKEND_DIR / "apps" / "core" / "admin_services.py").read_text(encoding="utf-8")
+        tree = ast.parse(admin_src)
+        toggle_fn = next(
+            n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == "update_admin_sport_active"
+        )
+        toggle_src = ast.get_source_segment(admin_src, toggle_fn) or ""
+        self.assertIn("UPDATE sports SET is_active = %s", toggle_src)
+        self.assertNotIn("DELETE FROM club_sports", toggle_src)
+
+        super_src = (BACKEND_DIR / "apps" / "core" / "super_admin_services.py").read_text(encoding="utf-8")
+        super_tree = ast.parse(super_src)
+        detail_fn = next(
+            n for n in ast.walk(super_tree) if isinstance(n, ast.FunctionDef) and n.name == "get_super_admin_club_detail"
+        )
+        detail_src = ast.get_source_segment(super_src, detail_fn) or ""
+        self.assertIn("FROM club_sports cs", detail_src)
+        self.assertNotIn("is_active = TRUE", detail_src)
+
+
 if __name__ == "__main__":
     unittest.main()

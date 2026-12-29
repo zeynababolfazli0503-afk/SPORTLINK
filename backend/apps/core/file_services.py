@@ -279,30 +279,62 @@ def verify_owned_private_attachment(
     user_id: str,
     expected_purpose: str,
     db_conn: Any | None = None,
+    for_update: bool = False,
+    check_unused: bool = False,
 ) -> tuple[str, str]:
-    """Verify an uploaded file exists, is private, matches purpose, and belongs to ``user_id``."""
+    """Verify an uploaded file exists, is private, matches purpose, and belongs to ``user_id``.
+
+    When ``for_update=True`` and called inside ``transaction.atomic()``, locks the
+    ``stored_files`` row. When ``check_unused=True``, rejects attachments already
+    linked to another report or management request to prevent cross-record reuse.
+    """
     parsed_id = _parse_uuid(file_id)
     conn = db_conn if db_conn is not None else _default_db_conn()
+    lock_sql = " FOR UPDATE" if for_update else ""
     with conn.cursor() as cursor:
         cursor.execute(
-            """
+            f"""
             SELECT id, original_filename, purpose, uploaded_by_user_id, is_private
             FROM stored_files
             WHERE id = %s
-            LIMIT 1
+            LIMIT 1{lock_sql}
             """,
             [parsed_id],
         )
         row = cursor.fetchone()
-    if row is None:
-        raise StorageError("فایل پیوست‌شده یافت نشد.", status_code=404, code="file_not_found")
-    actual_purpose = str(row[2])
-    owner_id = str(row[3]) if row[3] is not None else None
-    is_private = bool(row[4])
-    if actual_purpose != expected_purpose or not is_private:
-        raise StorageError("نوع یا سطح دسترسی فایل پیوست‌شده معتبر نیست.", status_code=400, code="invalid_attachment_purpose")
-    if owner_id != str(user_id):
-        raise StorageError("شما مجوز استفاده از این فایل پیوست را ندارید.", status_code=403, code="file_access_denied")
+        if row is None:
+            raise StorageError("فایل پیوست‌شده یافت نشد.", status_code=404, code="file_not_found")
+        actual_purpose = str(row[2])
+        owner_id = str(row[3]) if row[3] is not None else None
+        is_private = bool(row[4])
+        if actual_purpose != expected_purpose or not is_private:
+            raise StorageError("نوع یا سطح دسترسی فایل پیوست‌شده معتبر نیست.", status_code=400, code="invalid_attachment_purpose")
+        if owner_id != str(user_id):
+            raise StorageError("شما مجوز استفاده از این فایل پیوست را ندارید.", status_code=403, code="file_access_denied")
+
+        if check_unused:
+            if expected_purpose == "report_evidence":
+                cursor.execute(
+                    "SELECT 1 FROM club_reports WHERE evidence_file_id = %s LIMIT 1",
+                    [parsed_id],
+                )
+                if cursor.fetchone() is not None:
+                    raise StorageError(
+                        "این فایل پیوست قبلاً در گزارش دیگری ثبت شده است.",
+                        status_code=409,
+                        code="attachment_already_used",
+                    )
+            elif expected_purpose == "management_document":
+                cursor.execute(
+                    "SELECT 1 FROM club_management_requests WHERE document_file_id = %s LIMIT 1",
+                    [parsed_id],
+                )
+                if cursor.fetchone() is not None:
+                    raise StorageError(
+                        "این مدرک پیوست قبلاً در درخواست مدیریت دیگری ثبت شده است.",
+                        status_code=409,
+                        code="attachment_already_used",
+                    )
     return str(row[0]), str(row[1])
 
 
@@ -409,6 +441,29 @@ def delete_stored_file(
             owner_id = str(row[3]) if row[3] is not None else None
             if requester_role != "super_admin" and owner_id != str(requester_user_id):
                 raise StorageError("شما مجوز حذف این فایل را ندارید.", status_code=403, code="file_delete_denied")
+
+            cursor.execute(
+                """
+                SELECT 1
+                FROM (
+                    SELECT 1 WHERE EXISTS (SELECT 1 FROM users WHERE avatar_file_id = %s)
+                    UNION ALL
+                    SELECT 1 WHERE EXISTS (SELECT 1 FROM club_images WHERE file_id = %s)
+                    UNION ALL
+                    SELECT 1 WHERE EXISTS (SELECT 1 FROM club_reports WHERE evidence_file_id = %s)
+                    UNION ALL
+                    SELECT 1 WHERE EXISTS (SELECT 1 FROM club_management_requests WHERE document_file_id = %s)
+                ) refs
+                LIMIT 1
+                """,
+                [parsed_id, parsed_id, parsed_id, parsed_id],
+            )
+            if cursor.fetchone() is not None:
+                raise StorageError(
+                    "این فایل در حال حاضر به یک پروفایل، تصویر باشگاه، گزارش یا درخواست مدیریت متصل است و امکان حذف مستقیم آن وجود ندارد.",
+                    status_code=409,
+                    code="file_in_use",
+                )
 
             cursor.execute("DELETE FROM stored_files WHERE id = %s", [parsed_id])
 
@@ -706,6 +761,11 @@ def lookup_club_image_storage_ref(
     db_conn: Any | None = None,
 ) -> tuple[str | None, str | None]:
     """Fetch ``(file_id, storage_key)`` linked to a club image before deleting the row."""
+    try:
+        parsed_club_id = str(uuid.UUID(str(club_id or "").strip()))
+        parsed_image_id = str(uuid.UUID(str(image_id or "").strip()))
+    except (ValueError, TypeError, AttributeError):
+        return None, None
     conn = db_conn if db_conn is not None else _default_db_conn()
     with conn.cursor() as cursor:
         cursor.execute(
@@ -716,7 +776,7 @@ def lookup_club_image_storage_ref(
             WHERE ci.id = %s AND ci.club_id = %s
             LIMIT 1
             """,
-            [str(image_id), str(club_id)],
+            [parsed_image_id, parsed_club_id],
         )
         row = cursor.fetchone()
     if row is None:

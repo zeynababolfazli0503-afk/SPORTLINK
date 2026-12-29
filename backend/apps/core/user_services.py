@@ -961,46 +961,49 @@ def create_club_report(user_id: str, data: Mapping[str, Any]) -> dict[str, Any]:
     if not desc_res.valid:
         raise UserFeatureError(desc_res.message, status_code=400, code="invalid_description", field="description")
 
+    raw_evidence_id = data.get("evidence_file_id")
     evidence_file_id: str | None = None
     evidence_name = ""
-    raw_evidence_id = data.get("evidence_file_id")
-    if raw_evidence_id is not None and str(raw_evidence_id).strip() != "":
-        from apps.core.file_services import verify_owned_private_attachment
-        from apps.core.storage import StorageError
+    with transaction.atomic():
+        if raw_evidence_id is not None and str(raw_evidence_id).strip() != "":
+            from apps.core.file_services import verify_owned_private_attachment
+            from apps.core.storage import StorageError
 
-        try:
-            evidence_file_id, evidence_name = verify_owned_private_attachment(
-                file_id=str(raw_evidence_id),
-                user_id=str(user_id),
-                expected_purpose="report_evidence",
-            )
-        except StorageError as exc:
-            raise UserFeatureError(
-                exc.message,
-                status_code=exc.status_code,
-                code=exc.code,
-                field="evidence_file_id",
-            ) from exc
+            try:
+                evidence_file_id, evidence_name = verify_owned_private_attachment(
+                    file_id=str(raw_evidence_id),
+                    user_id=str(user_id),
+                    expected_purpose="report_evidence",
+                    for_update=True,
+                    check_unused=True,
+                )
+            except StorageError as exc:
+                raise UserFeatureError(
+                    exc.message,
+                    status_code=exc.status_code,
+                    code=exc.code,
+                    field="evidence_file_id",
+                ) from exc
 
-    with connection.cursor() as cursor:
-        cursor.execute(
-            """
-            INSERT INTO club_reports (
-              club_id,
-              reporter_user_id,
-              category,
-              description,
-              evidence_file_id,
-              evidence_name,
-              status
+        with connection.cursor() as cursor:
+            cursor.execute(
+                """
+                INSERT INTO club_reports (
+                  club_id,
+                  reporter_user_id,
+                  category,
+                  description,
+                  evidence_file_id,
+                  evidence_name,
+                  status
+                )
+                VALUES (%s, %s, %s, %s, %s, %s, 'submitted')
+                RETURNING id, club_id, category, description, evidence_file_id, evidence_name, status, admin_reply, submitted_at, reviewed_at
+                """,
+                [club_uuid, str(user_id), category, desc_res.normalized, evidence_file_id, evidence_name[:255]],
             )
-            VALUES (%s, %s, %s, %s, %s, %s, 'submitted')
-            RETURNING id, club_id, category, description, evidence_file_id, evidence_name, status, admin_reply, submitted_at, reviewed_at
-            """,
-            [club_uuid, str(user_id), category, desc_res.normalized, evidence_file_id, evidence_name[:255]],
-        )
-        row = cursor.fetchone()
-        columns = [col[0] for col in cursor.description]
+            row = cursor.fetchone()
+            columns = [col[0] for col in cursor.description]
     record = dict(zip(columns, row))
     record["club_name"] = club_name
     record["club_legacy_key"] = ""
@@ -1093,28 +1096,53 @@ def create_management_request(user_id: str, data: Mapping[str, Any]) -> dict[str
     document_file_id: str | None = None
     document_name = ""
     raw_doc_id = data.get("document_file_id")
-    if raw_doc_id is not None and str(raw_doc_id).strip() != "":
-        from apps.core.file_services import verify_owned_private_attachment
-        from apps.core.storage import StorageError
-
-        try:
-            document_file_id, document_name = verify_owned_private_attachment(
-                file_id=str(raw_doc_id),
-                user_id=str(user_id),
-                expected_purpose="management_document",
-            )
-        except StorageError as exc:
-            raise UserFeatureError(
-                exc.message,
-                status_code=exc.status_code,
-                code=exc.code,
-                field="document_file_id",
-            ) from exc
 
     try:
         with transaction.atomic():
+            if raw_doc_id is not None and str(raw_doc_id).strip() != "":
+                from apps.core.file_services import verify_owned_private_attachment
+                from apps.core.storage import StorageError
+
+                try:
+                    document_file_id, document_name = verify_owned_private_attachment(
+                        file_id=str(raw_doc_id),
+                        user_id=str(user_id),
+                        expected_purpose="management_document",
+                        for_update=True,
+                        check_unused=True,
+                    )
+                except StorageError as exc:
+                    raise UserFeatureError(
+                        exc.message,
+                        status_code=exc.status_code,
+                        code=exc.code,
+                        field="document_file_id",
+                    ) from exc
+
             if club_uuid is not None:
                 with connection.cursor() as cursor:
+                    cursor.execute(
+                        """
+                        SELECT manager_user_id
+                        FROM clubs
+                        WHERE id = %s AND status = 'published' AND deleted_at IS NULL
+                        FOR UPDATE
+                        """,
+                        [club_uuid],
+                    )
+                    club_row = cursor.fetchone()
+                    if club_row is None:
+                        raise UserFeatureError(
+                            "باشگاه انتخاب‌شده یافت نشد یا هنوز منتشر نشده است.",
+                            status_code=404,
+                            code="club_not_found",
+                        )
+                    if club_row[0] is not None:
+                        raise UserFeatureError(
+                            "این باشگاه هم‌اکنون مدیر تأییدشده دارد.",
+                            status_code=409,
+                            code="club_already_managed",
+                        )
                     cursor.execute(
                         """
                         SELECT status

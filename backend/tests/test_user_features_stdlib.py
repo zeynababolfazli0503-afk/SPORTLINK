@@ -282,6 +282,8 @@ class NotificationsAndFormsTests(unittest.TestCase):
         def handler(sql, _params):
             if "SELECT id, name" in sql:
                 return {"rows": [(club_id, "باشگاه نمونه")]}
+            if "SELECT manager_user_id" in sql:
+                return {"rows": [(None,)]}
             if "WHERE club_id = %s AND status = 'approved'" in sql:
                 return {"rows": [("approved",)]}
             return {"rows": []}

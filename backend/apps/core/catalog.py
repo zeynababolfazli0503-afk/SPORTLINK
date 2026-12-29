@@ -198,6 +198,7 @@ def _build_where(
             "SELECT 1 FROM club_sports cs "
             "JOIN sports s ON s.id = cs.sport_id "
             "WHERE cs.club_id = c.id "
+            "AND s.is_active = TRUE "
             "AND s.name ILIKE %s ESCAPE '\\'"
             "))"
         )
@@ -208,7 +209,7 @@ def _build_where(
             "EXISTS ("
             "SELECT 1 FROM club_sports cs "
             "JOIN sports s ON s.id = cs.sport_id "
-            "WHERE cs.club_id = c.id AND (s.id = %s OR s.name = %s)"
+            "WHERE cs.club_id = c.id AND s.is_active = TRUE AND (s.id = %s OR s.name = %s)"
             ")"
         )
         params.extend([query.sport, query.sport])
@@ -345,7 +346,7 @@ def _club_select_sql() -> str:
           ) AS sports
           FROM club_sports cs
           JOIN sports s ON s.id = cs.sport_id
-          WHERE cs.club_id = c.id
+          WHERE cs.club_id = c.id AND s.is_active = TRUE
         ) sp ON TRUE
         LEFT JOIN LATERAL (
           SELECT json_agg(

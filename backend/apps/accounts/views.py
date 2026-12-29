@@ -211,6 +211,14 @@ def register_view(request: Request) -> Response:
     serializer.is_valid(raise_exception=True)
     data = serializer.validated_data
 
+    limit = enforce_auth_rate_limit(
+        action="register",
+        ip_address=get_client_ip(request),
+        subject=data["mobile"],
+    )
+    if not limit.allowed:
+        return _rate_limited_response(limit.retry_after_seconds, unavailable=limit.unavailable)
+
     try:
         user = register_user_with_otp(
             first_name=data["first_name"],

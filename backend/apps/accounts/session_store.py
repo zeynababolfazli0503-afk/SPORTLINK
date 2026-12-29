@@ -16,7 +16,7 @@ import secrets
 from datetime import datetime, timedelta
 
 from django.contrib.auth import BACKEND_SESSION_KEY, HASH_SESSION_KEY, SESSION_KEY
-from django.contrib.sessions.backends.base import CreateError, SessionBase
+from django.contrib.sessions.backends.base import CreateError, SessionBase, UpdateError
 from django.db import DatabaseError, IntegrityError, connection
 from django.utils import timezone
 
@@ -257,29 +257,10 @@ class SessionStore(SessionBase):
                 [str(user_id), now, expires_at, token_digest],
             )
             if cursor.rowcount == 0:
-                cursor.execute(
-                    """
-                    INSERT INTO user_sessions (
-                        user_id,
-                        token_hash,
-                        user_agent,
-                        ip_address,
-                        login_at,
-                        last_activity_at,
-                        expires_at
-                    )
-                    VALUES (%s, %s, %s, %s, %s, %s, %s)
-                    """,
-                    [
-                        str(user_id),
-                        token_digest,
-                        self._client_user_agent,
-                        self._client_ip_address,
-                        now,
-                        now,
-                        expires_at,
-                    ],
-                )
+                # Session was revoked or expired concurrently; never resurrect it or
+                # trigger an unhandled IntegrityError on unique token_hash.
+                self._session_key = None
+                raise UpdateError("Session was revoked or expired concurrently.")
 
     def delete(self, session_key: str | None = None) -> None:
         key = session_key if session_key is not None else self.session_key

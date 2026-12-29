@@ -1,7 +1,7 @@
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'node:url';
-import { defineConfig } from 'vite';
+import { defineConfig, loadEnv } from 'vite';
 
 const projectDir = path.dirname(fileURLToPath(import.meta.url));
 
@@ -46,8 +46,12 @@ function resolveApiProxyTarget(rawValue: string | undefined): string {
   }
 }
 
-export default defineConfig(() => {
-  const apiProxyTarget = resolveApiProxyTarget(process.env.VITE_API_PROXY_TARGET);
+export default defineConfig(({ mode }) => {
+  const fileEnv = loadEnv(mode, projectDir, '');
+  const apiProxyTarget = resolveApiProxyTarget(
+    process.env.VITE_API_PROXY_TARGET ?? fileEnv.VITE_API_PROXY_TARGET
+  );
+  const disableHmr = (process.env.DISABLE_HMR ?? fileEnv.DISABLE_HMR) === 'true';
 
   return {
     appType: 'mpa',
@@ -205,8 +209,8 @@ export default defineConfig(() => {
       host: '0.0.0.0',
       port: 3000,
       allowedHosts: true,
-      hmr: process.env.DISABLE_HMR !== 'true',
-      watch: process.env.DISABLE_HMR === 'true' ? null : {},
+      hmr: !disableHmr,
+      watch: disableHmr ? null : {},
       ...(apiProxyTarget
         ? {
             proxy: {

@@ -134,6 +134,7 @@ class RateLimitTests(unittest.TestCase):
             protected_actions,
             {
                 "login_view": "login",
+                "register_view": "register",
                 "otp_request_view": "otp_request",
                 "otp_verify_view": "otp_verify",
                 "otp_login_view": "otp_login",

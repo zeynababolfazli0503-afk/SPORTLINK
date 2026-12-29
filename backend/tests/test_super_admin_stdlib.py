@@ -172,5 +172,123 @@ class SuperAdminServiceUnitTests(unittest.TestCase):
         self.assertEqual(ctx.exception.code, "invalid_slug")
 
 
+class InactiveReferenceRulesTests(unittest.TestCase):
+    def _club_row(self, club_id: str, *, city_id: int = 1, hood_id: int = 2, type_id: int = 3):
+        return (
+            club_id, "باشگاه آفتاب", city_id, hood_id, type_id,
+            "آدرس", "مشهد بلوار وکیل‌آباد", "",
+            "", "", "05138451234", "",
+            "", "", False, None, None, "استعلام قیمت",
+            False, 0,
+        )
+
+    def test_create_admin_club_rejects_inactive_neighborhood_and_club_type(self):
+        actor = _make_actor()
+        payload = {
+            "name": "باشگاه جدید تست",
+            "full_address": "مشهد، بلوار سجاد، پلاک ۱۰",
+            "phone": "05138451234",
+            "neighborhood_id": 9,
+            "club_type_id": 8,
+        }
+
+        cur_hood = FakeCursor([None])
+        with mock.patch.object(admin_services.connection, "cursor", return_value=cur_hood):
+            with self.assertRaises(admin_services.AdminPanelError) as ctx_h:
+                admin_services.create_admin_club(actor, payload)
+        self.assertEqual(ctx_h.exception.status_code, 400)
+        self.assertEqual(ctx_h.exception.field, "neighborhood_id")
+        self.assertIn("is_active = TRUE", cur_hood.queries[0][0])
+
+        cur_type = FakeCursor([(9, 1, "محله فعال"), None])
+        with mock.patch.object(admin_services.connection, "cursor", return_value=cur_type):
+            with self.assertRaises(admin_services.AdminPanelError) as ctx_t:
+                admin_services.create_admin_club(actor, payload)
+        self.assertEqual(ctx_t.exception.status_code, 400)
+        self.assertEqual(ctx_t.exception.field, "club_type_id")
+        self.assertIn("is_active = TRUE", cur_type.queries[1][0])
+
+    def test_update_club_rejects_newly_assigning_inactive_neighborhood_or_club_type(self):
+        club_id = str(uuid.uuid4())
+        actor = _make_actor()
+
+        cur_hood = FakeCursor([self._club_row(club_id, hood_id=2, type_id=3), (9, False)])
+        with mock.patch.object(super_admin_services.connection, "cursor", return_value=cur_hood):
+            with self.assertRaises(admin_services.AdminPanelError) as ctx_h:
+                super_admin_services.update_super_admin_club(actor, club_id, {"neighborhood_id": 9})
+        self.assertEqual(ctx_h.exception.status_code, 400)
+        self.assertEqual(ctx_h.exception.code, "inactive_neighborhood")
+        self.assertEqual(ctx_h.exception.field, "neighborhood_id")
+
+        cur_type = FakeCursor([self._club_row(club_id, hood_id=2, type_id=3), (8, False)])
+        with mock.patch.object(super_admin_services.connection, "cursor", return_value=cur_type):
+            with self.assertRaises(admin_services.AdminPanelError) as ctx_t:
+                super_admin_services.update_super_admin_club(actor, club_id, {"club_type_id": 8})
+        self.assertEqual(ctx_t.exception.status_code, 400)
+        self.assertEqual(ctx_t.exception.code, "inactive_club_type")
+        self.assertEqual(ctx_t.exception.field, "club_type_id")
+
+    def test_update_club_allows_retaining_currently_assigned_inactive_references(self):
+        club_id = str(uuid.uuid4())
+        actor = _make_actor()
+        cursor = FakeCursor([
+            self._club_row(club_id, hood_id=2, type_id=3),
+            (2, False),  # currently assigned neighborhood is inactive
+            (3, False),  # currently assigned club type is inactive
+        ])
+        with (
+            mock.patch.object(super_admin_services.connection, "cursor", return_value=cursor),
+            mock.patch.object(super_admin_services, "get_super_admin_club_detail", return_value={"id": club_id}) as detail_mock,
+            mock.patch.object(super_admin_services, "log_admin_activity") as log_mock,
+        ):
+            res = super_admin_services.update_super_admin_club(
+                actor,
+                club_id,
+                {"neighborhood_id": 2, "club_type_id": 3},
+            )
+        self.assertEqual(res, {"id": club_id})
+        detail_mock.assert_called_once_with(club_id)
+        log_mock.assert_called_once()
+        self.assertEqual(log_mock.call_args.kwargs["metadata"], {"changes": {}})
+
+    def test_update_club_rejects_boolean_reference_ids(self):
+        club_id = str(uuid.uuid4())
+        actor = _make_actor()
+        cur_h = FakeCursor([self._club_row(club_id)])
+        with mock.patch.object(super_admin_services.connection, "cursor", return_value=cur_h):
+            with self.assertRaises(admin_services.AdminPanelError) as ctx_h:
+                super_admin_services.update_super_admin_club(actor, club_id, {"neighborhood_id": True})
+        self.assertEqual(ctx_h.exception.field, "neighborhood_id")
+
+        cur_t = FakeCursor([self._club_row(club_id)])
+        with mock.patch.object(super_admin_services.connection, "cursor", return_value=cur_t):
+            with self.assertRaises(admin_services.AdminPanelError) as ctx_t:
+                super_admin_services.update_super_admin_club(actor, club_id, {"club_type_id": False})
+        self.assertEqual(ctx_t.exception.field, "club_type_id")
+
+    def test_historical_references_remain_visible_and_admin_modal_filters_replacements(self):
+        src = (BACKEND_DIR / "apps" / "core" / "super_admin_services.py").read_text(encoding="utf-8")
+        tree = ast.parse(src)
+        for fn_name in (
+            "list_super_admin_clubs",
+            "get_super_admin_club_detail",
+            "list_super_neighborhoods",
+            "list_super_club_types",
+            "update_super_neighborhood",
+            "update_super_club_type",
+        ):
+            fn = next(n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == fn_name)
+            seg = ast.get_source_segment(src, fn) or ""
+            self.assertNotIn("DELETE FROM clubs", seg, fn_name)
+            if fn_name in {"list_super_admin_clubs", "get_super_admin_club_detail"}:
+                self.assertNotIn("n.is_active = TRUE", seg, fn_name)
+                self.assertNotIn("ct.is_active = TRUE", seg, fn_name)
+
+        clubs_js = (BACKEND_DIR.parent / "admin" / "js" / "views" / "clubs.js").read_text(encoding="utf-8")
+        self.assertIn("n.is_active || Number(n.id) === Number(club.neighborhood_id)", clubs_js)
+        self.assertIn("t.is_active || Number(t.id) === Number(club.club_type_id)", clubs_js)
+        self.assertIn("(غیرفعال)", clubs_js)
+
+
 if __name__ == "__main__":
     unittest.main()
