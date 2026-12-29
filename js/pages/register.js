@@ -181,7 +181,7 @@ export function initRegisterPage() {
     try {
       const res = await requestRegistrationOtp(pendingUserData.mobile);
       if (!res.ok) {
-        setAlert(formAlert, 'is-error', res.message);
+        setAlert(formAlert, res.status === 0 || res.status === 501 ? 'is-info' : 'is-error', res.message);
         return;
       }
 
@@ -189,7 +189,9 @@ export function initRegisterPage() {
       verificationToken = null;
       startResendCountdown(res.data?.resend_after_seconds ?? 60);
       showStep2();
-      showToast({ type: 'success', message: 'کد تأیید به شماره موبایل شما ارسال شد.' });
+      const notice = res.data?.detail || 'در صورت معتبر بودن اطلاعات، کد تأیید ارسال خواهد شد.';
+      setAlert(otpAlert, 'is-info', notice);
+      showToast({ type: 'info', message: notice });
     } catch {
       setAlert(formAlert, 'is-error', 'خطای شبکه در ارتباط با سرور.');
     } finally {
@@ -238,10 +240,19 @@ export function initRegisterPage() {
     setButtonLoading(otpSubmitBtn, true, 'در حال تأیید...');
 
     try {
-      const verified = await verifyRegistrationOtp(pendingUserData.mobile, check.normalized);
-      if (!verified.ok) {
-        setAlert(otpAlert, 'is-error', verified.message);
-        return;
+      let token = verificationToken;
+      if (!token) {
+        const verified = await verifyRegistrationOtp(pendingUserData.mobile, check.normalized);
+        if (!verified.ok) {
+          setAlert(otpAlert, verified.status === 0 || verified.status === 501 ? 'is-info' : 'is-error', verified.message);
+          return;
+        }
+        token = verified.data?.verification_token || '';
+        if (!token) {
+          setAlert(otpAlert, 'is-error', 'پاسخ نامعتبر از سرور دریافت شد.');
+          return;
+        }
+        verificationToken = token;
       }
 
       const registered = await registerWithOtp({
@@ -250,14 +261,18 @@ export function initRegisterPage() {
         email: pendingUserData.email,
         mobile: pendingUserData.mobile,
         password: pendingUserData.password,
-        verificationToken: verified.data.verification_token,
+        verificationToken: token,
       });
 
       if (!registered.ok) {
-        setAlert(otpAlert, 'is-error', registered.message);
+        setAlert(otpAlert, registered.status === 0 || registered.status === 501 ? 'is-info' : 'is-error', registered.message);
         if (
           registered.code === 'mobile_already_exists' ||
-          registered.code === 'email_already_exists'
+          registered.code === 'email_already_exists' ||
+          registered.code === 'otp_invalid' ||
+          registered.code === 'otp_expired' ||
+          registered.code === 'invalid_verification_token' ||
+          registered.code === 'verification_token_expired'
         ) {
           verificationToken = null;
           startResendCountdown(60);
@@ -340,7 +355,7 @@ export function initRegisterPage() {
     try {
       const res = await requestRegistrationOtp(pendingUserData.mobile);
       if (!res.ok) {
-        setAlert(otpAlert, 'is-error', res.message);
+        setAlert(otpAlert, res.status === 0 || res.status === 501 ? 'is-info' : 'is-error', res.message);
         return;
       }
 
@@ -350,7 +365,7 @@ export function initRegisterPage() {
       otpInput?.classList.remove('is-invalid');
       clearAlert(otpAlert);
       startResendCountdown(res.data?.resend_after_seconds ?? 60);
-      setAlert(otpAlert, 'is-info', 'کد جدید ارسال شد.');
+      setAlert(otpAlert, 'is-info', res.data?.detail || 'در صورت معتبر بودن اطلاعات، کد جدید ارسال خواهد شد.');
     } catch {
       setAlert(otpAlert, 'is-error', 'خطای شبکه در ارتباط با سرور.');
     } finally {

@@ -125,8 +125,13 @@ export async function renderCatalogSportsView(container) {
   const openSportModal = async (sport = null) => {
     const isEdit = Boolean(sport);
     if (categories.length === 0) {
-      const catRes = await AdminApi.listCategories().catch(() => ({ results: [] }));
-      categories = catRes?.results || [];
+      try {
+        const catRes = await AdminApi.listCategories();
+        categories = catRes?.results || [];
+      } catch (error) {
+        showToast(error?.message || 'دریافت فهرست دسته‌بندی‌ها ناموفق بود.', 'err');
+        return;
+      }
     }
     openModal({
       title: isEdit ? `ویرایش رشته ورزشی: ${sport.name}` : 'افزودن رشته ورزشی جدید',
@@ -276,7 +281,7 @@ export async function renderCatalogSportsView(container) {
         );
       } else {
         if (categories.length === 0) {
-          const catRes = await AdminApi.listCategories().catch(() => ({ results: [] }));
+          const catRes = await AdminApi.listCategories();
           categories = catRes?.results || [];
           renderToolbar();
         }

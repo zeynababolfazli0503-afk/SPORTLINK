@@ -140,7 +140,7 @@ export function initComparePage() {
         : '';
     const directoryWarning = directoryUnavailable
       ? `<div class="form-alert is-warning" role="alert" style="margin-bottom:1rem;display:flex;align-items:center;justify-content:space-between;gap:0.75rem;flex-wrap:wrap;">
-           <span>${backendMode ? 'دریافت فهرست باشگاه‌ها برای انتخاب ممکن نشد.' : 'اتصال به API ممکن نشد؛ از باشگاه‌های محلی استفاده می‌شود.'}</span>
+           <span>دریافت فهرست باشگاه‌ها برای انتخاب ممکن نشد.</span>
            <button type="button" class="btn btn-secondary btn-sm" id="compare-dir-retry-btn">تلاش مجدد</button>
          </div>`
       : '';

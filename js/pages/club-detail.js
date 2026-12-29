@@ -281,7 +281,7 @@ function renderClub(root, club, { analytics = 'local', warning = '', onRetry = n
             <p style="font-size:0.9rem;margin-bottom:0.5rem;">${escapeHtml(club.fullAddress)}</p>
             ${club.locationHint ? `<p style="font-size:0.8125rem;color:var(--text-muted);">${escapeHtml(club.locationHint)}</p>` : ''}
             <div style="padding:0.85rem;background:var(--bg-primary);border:1px solid var(--border-subtle);border-radius:var(--radius-sm);margin-bottom:1rem;font-size:0.8125rem;color:var(--text-muted);">
-              نقشه تعاملی داخلی در نسخه آزمایشی آفلاین غیرفعال است. برای مشاهده مسیر واقعی از دکمه مسیریابی استفاده کنید.
+              نقشه تعاملی داخلی در این نسخه فعال نیست. برای مشاهده مسیر واقعی از دکمه مسیریابی استفاده کنید.
             </div>
             <a href="${routingUrl}" target="_blank" rel="noopener noreferrer" class="btn btn-primary" style="width:100%;">مسیریابی روی نقشه</a>
           </div>
@@ -394,7 +394,10 @@ function renderClub(root, club, { analytics = 'local', warning = '', onRetry = n
       );
       saveClubs(latest);
     }
-    showToast({ type: 'info', message: `شماره تماس آزمایشی: ${club.phone}` });
+    showToast({
+      type: 'info',
+      message: analytics === 'local' ? `شماره تماس آزمایشی: ${club.phone}` : `شماره تماس: ${club.phone}`,
+    });
   });
 
   // Fav & Compare on detail

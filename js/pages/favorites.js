@@ -28,7 +28,7 @@ const EMPTY_FAVORITE_CLUBS_HTML = `
 const UNAVAILABLE_FAVORITE_CLUBS_HTML = `
   <div class="state-box">
     <h3>هیچ باشگاهی در علاقه‌مندی‌ها در دسترس نیست</h3>
-    <p>برخی باشگاه‌های ذخیره‌شده فعلاً در API یا LocalStorage قابل پیدا کردن نیستند.</p>
+    <p>باشگاه‌های ذخیره‌شده فعلاً در دسترس نیستند یا ممکن است حذف یا از حالت انتشار خارج شده باشند.</p>
     <a href="/pages/clubs.html" class="btn btn-primary">مشاهده دایرکتوری باشگاه‌ها</a>
   </div>
 `;
@@ -101,16 +101,23 @@ export async function initFavoritesPage() {
     );
     const parts = [];
 
+    if (error && !apiAvailable) {
+      clubsContainer.className = '';
+      clubsContainer.innerHTML = `
+        <div class="state-box" role="alert">
+          <h3>دریافت اطلاعات باشگاه‌های علاقه‌مندی ممکن نشد</h3>
+          <p>${escapeHtml(error?.message || 'خطا در ارتباط با سرور. لطفاً دوباره تلاش کنید.')}</p>
+          <button type="button" class="btn btn-primary btn-sm js-fav-clubs-retry">تلاش دوباره</button>
+        </div>
+      `;
+      clubsContainer.querySelector('.js-fav-clubs-retry')?.addEventListener('click', () => void renderFavClubs());
+      return;
+    }
+
     if (unresolved.length > 0) {
       parts.push(`
         <div class="form-alert is-warning" style="margin-bottom:1rem;">
           ${unresolved.length} باشگاه در علاقه‌مندی‌ها در دسترس نیست و نمایش داده نشد.
-        </div>
-      `);
-    } else if (error && !apiAvailable) {
-      parts.push(`
-        <div class="form-alert is-warning" style="margin-bottom:1rem;">
-          اتصال به API ممکن نشد؛ از باشگاه‌های ذخیره‌شده محلی استفاده می‌شود.
         </div>
       `);
     }
